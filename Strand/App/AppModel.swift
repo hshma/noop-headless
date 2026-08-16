@@ -195,20 +195,6 @@ final class AppModel: ObservableObject {
     private var readSpineCancellable: AnyCancellable?
     /// Daily re-arm timer for the single-instant firmware smart alarm (see scheduleDailySmartAlarmRearm).
     private var smartAlarmRearmTimer: Timer?
-    /// Phone buzz alarm (fork): one single-fire Timer poised at the NEXT alarm instant, re-poised after
-    /// each fire so the alarm recurs each enabled day while the app is running.
-    private var phoneBuzzAlarmTimer: Timer?
-    /// When the phone buzz-alarm time arrived but the strap wasn't connected. A connect inside the
-    /// grace window (via `applyPhoneBuzzAlarm` on connectSettled) can still fire the buzz; cleared on
-    /// any successful fire or reschedule.
-    private var phoneBuzzAlarmPendingFireAt: Date?
-    /// Phone buzz-alarm "buzz until double-tapped": repeating Timer that re-buzzes the strap every
-    /// `phoneBuzzAlarmRepeatIntervalSeconds` until the wearer double-taps the band, the safety ceiling
-    /// passes, or the link drops. `nil` when not repeating (the alarm already fired once + was dismissed).
-    private var phoneBuzzAlarmRepeatTimer: Timer?
-    /// When the repeating buzz started, to bound a never-double-tapped buzz so the strap isn't driven
-    /// for hours. `nil` when not repeating.
-    private var phoneBuzzAlarmRepeatStartedAt: Date?
 
     init() {
         let live = LiveState()
@@ -252,21 +238,14 @@ final class AppModel: ObservableObject {
         // Physical-input + wear hooks (fired live by FrameRouter).
         live.onDoubleTap = { [weak self] in self?.handleDoubleTap() }
         live.onWristChange = { [weak self] worn in self?.handleWristChange(worn) }
-        // Re-arm whatever owns the strap's single firmware-alarm register the moment the strap reports it
-        // fired (STRAP_DRIVEN_ALARM_EXECUTED). The upstream smart alarm owns it when enabled; otherwise
-        // the phone buzz alarm's native arm (iOS, WHOOP 4.0 — see `applyPhoneBuzzAlarm`) may own it, and
-        // a native fire must re-arm the next enabled day or the strap goes quiet after the first wake.
-        // Both branches self-gate on their feature being enabled.
+        // Re-arm the next day's firmware alarm the moment the strap reports it fired (if/when the
+        // firmware pushes STRAP_DRIVEN_ALARM_EXECUTED). Gated on enabled inside applySmartAlarm.
         live.onSmartAlarmFired = { [weak self] in
-            guard let self else { return }
-            if self.behavior.smartAlarmEnabled {
-                // PR #577 (iOS): mirror the strap's wake buzz to a local notification so a phone-in-pocket
-                // user still gets woken; no-op on macOS / when wrist alerts are off.
-                AppModel.postSmartAlarm()
-                self.applySmartAlarm()
-            } else if self.behavior.phoneBuzzAlarmEnabled {
-                self.applyPhoneBuzzAlarm()
-            }
+            guard let self, self.behavior.smartAlarmEnabled else { return }
+            // PR #577 (iOS): mirror the strap's wake buzz to a local notification so a phone-in-pocket
+            // user still gets woken; no-op on macOS / when wrist alerts are off.
+            AppModel.postSmartAlarm()
+            self.applySmartAlarm()
         }
         // Strap battery alerts (#368): low-battery warning + full-charge note. The notifier self-gates
         // on the user's setting and the OS authorization, and carries its own persisted once-per-
@@ -342,19 +321,12 @@ final class AppModel: ObservableObject {
             if self.behavior.smartAlarmEnabled || self.ble.disarmPending {
                 self.applySmartAlarm()
             }
-            // Phone buzz alarm (fork): a strap that (re)bonds shortly AFTER the alarm time still can take
-            // the buzz, so re-apply on every settled connect to flush a pending fire + re-poise the timer.
-            // Self-gated on phoneBuzzAlarmEnabled inside.
-            self.applyPhoneBuzzAlarm()
         }.store(in: &hrCancellables)
         // The firmware alarm is a single absolute instant with no recurrence, and was re-armed ONLY on
         // a (re)bond or a settings change. A strap that stays continuously bonded (a Mac in range) would
         // fire once and never re-arm , silent from day two. Re-arm daily so an always-on session keeps
         // waking the user.
         scheduleDailySmartAlarmRearm()
-        // The phone buzz alarm (fork) arms its own in-process timer, which also needs re-poising across
-        // a fresh launch. No-op when disabled.
-        applyPhoneBuzzAlarm()
         // Re-apply "Continuous HRV capture" on every (re)bond: if on, the strap should hold the dense
         // realtime stream armed even with no Live screen open, so it banks beat-to-beat R-R 24/7 for
         // better overnight HRV/recovery/sleep. The BLE reconciler arms it on the off→on edge; pushing it
@@ -1223,10 +1195,9 @@ final class AppModel: ObservableObject {
     /// never collide.
     private static let smartAlarmBackupId = "smart-alarm-wake-backup"
 
-    /// Schedule a BEST-EFFORT repeating daily backup notification for an alarm type — the smart alarm
-    /// and the fork's phone buzz alarm share this one implementation so both get the same suspend-/
-    /// relaunch-proof `UNCalendarNotificationTrigger` path. `identifierBase` seeds the request ids so
-    /// each alarm type replaces its own and never touches another's.
+    /// Schedule a BEST-EFFORT repeating daily backup notification for an alarm type — currently the
+    /// smart alarm. `identifierBase` seeds the request ids so an alarm type replaces its own and never
+    /// touches another's.
     ///
     /// HONEST: this is NOT a guaranteed loud alarm. A sideloaded build has no critical-alert entitlement,
     /// so iOS Focus / silent mode can still suppress the sound. The UI copy says to keep a real backup.
@@ -1308,8 +1279,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Schedule the smart-alarm's repeating backup wake notification (#4 + #6). Behaviour preserved;
-    /// delegated to the shared `scheduleDailyBackupNotification` so the fork's phone buzz alarm uses the
-    /// identical path.
+    /// delegated to the shared `scheduleDailyBackupNotification`.
     static func scheduleSmartAlarmBackupNotification(minutes: Int, weekdays: Set<Int>,
                                                      log: ((String) -> Void)? = nil) {
         scheduleDailyBackupNotification(identifierBase: smartAlarmBackupId,
@@ -1321,26 +1291,6 @@ final class AppModel: ObservableObject {
     /// Cancel the smart-alarm backup wake notification(s). Called on disarm. No-op on macOS.
     static func cancelSmartAlarmBackupNotification() {
         cancelDailyBackupNotification(identifierBase: smartAlarmBackupId)
-    }
-
-    /// Stable identifier base for the phone buzz alarm's repeating backup notification (fork).
-    /// Mirrors the smart alarm's scheme: every day = base id; per-weekday = "-d<weekday>".
-    private static let phoneBuzzAlarmBackupId = "phone-buzz-alarm-backup"
-
-    /// Schedule the phone buzz alarm's repeating backup notification: an OS-level cue at the buzz time
-    /// so a user still gets a wake when the app was suspended (no in-process timer can fire then) or the
-    /// strap was off. Same suspend/relaunch-proof trigger + same gate rules as the smart alarm's backup.
-    static func schedulePhoneBuzzAlarmBackupNotification(minutes: Int, weekdays: Set<Int>,
-                                                         log: ((String) -> Void)? = nil) {
-        scheduleDailyBackupNotification(identifierBase: phoneBuzzAlarmBackupId,
-                                        title: String(localized: "Phone buzz alarm"),
-                                        body: String(localized: "Backup: your phone buzz alarm time is here."),
-                                        minutes: minutes, weekdays: weekdays, log: log)
-    }
-
-    /// Cancel the phone buzz alarm's repeating backup notification(s). Called on disable. No-op on macOS.
-    static func cancelPhoneBuzzAlarmBackupNotification() {
-        cancelDailyBackupNotification(identifierBase: phoneBuzzAlarmBackupId)
     }
 
     /// Arm (or clear) the strap's firmware alarm from the smart-alarm settings. The firmware alarm
@@ -1423,207 +1373,12 @@ final class AppModel: ObservableObject {
         smartAlarmRearmTimer = timer
     }
 
-    // MARK: - Phone buzz alarm (fork: buzz the strap FROM the phone at a set time)
-    //
-    // The upstream smart alarm arms the strap's FIRMWARE alarm over BLE, so the strap buzzes on its own
-    // even with the phone asleep. Where that packet never reliably took, nothing fires. This is the
-    // phone-driven twin: at the configured time the app itself sends the SAME confirmed one-shot buzz
-    // `BLEManager.buzzStrapOnce()` uses (patternId=2 + runAlarm, both acknowledged writes remapped for
-    // 5/MG) — the path that demonstrably vibrates a bonded strap on request. It fires only while the
-    // app is running (a BLE central stays alive in the background overnight), and is backed by a
-    // repeating OS-level notification for the times the app is suspended or the strap is off, so a
-    // missed buzz still cues the user honestly. While the strap is connected the buzz REPEATS every
-    // few seconds until the wearer double-taps the band (the same gesture FrameRouter already parses)
-    // or a safety ceiling passes, so a slept-through alarm keeps paging instead of ending at one buzz.
-    //
-    // Fork evolution (iOS, WHOOP 4.0): the alarm now ALSO arms the strap's own firmware register on
-    // WHOOP 4.0 (the confirmed SET_CLOCK + 9-byte SET_ALARM_TIME path, #535), so the strap fires
-    // band-side even with NOOP suspended — the better solution — while the phone timer remains the
-    // belt-and-suspenders fallback and the repeat-until-double-tap pager. See `applyPhoneBuzzAlarm`.
-
-    /// How late a buzz-alarm fire may land before it's dropped instead of buzzing. A suspended app
-    /// coalesces pending timers and fires them on resume; a 07:00 alarm must not buzz the strap at
-    /// 10:00 because the phone was off.
-    private static let phoneBuzzAlarmGraceSeconds: TimeInterval = 30 * 60
-
-    /// How often the phone buzz alarm repeats its buzz on a connected strap, waiting for a double-tap.
-    private static let phoneBuzzAlarmRepeatIntervalSeconds: TimeInterval = 8
-
-    /// Safety ceiling for an undismissed repeating buzz. A double-tap normally stops the loop far
-    /// sooner; this only ends a buzz that was never dismissed (band taken off, user away) so the strap
-    /// motor isn't driven indefinitely.
-    private static let phoneBuzzAlarmRepeatCeilingSeconds: TimeInterval = 30 * 60
-
-    /// (Re)arm the phone buzz alarm from its settings: re-poise the in-process timer at the next fire
-    /// instant + rebuild the OS backup trigger, or clear both when disabled. Also flushes a buzz that
-    /// was PENDING when the strap was disconnected (its sole caller on connectSettled). Idempotent —
-    /// called from init, on connect-settle, on foreground and from the UI.
-    ///
-    /// Fork evolution (iOS, WHOOP 4.0): the phone timer is no longer the only arm — the alarm ALSO
-    /// arms the strap's own firmware alarm (the confirmed 4.0 SET_CLOCK + SET_ALARM_TIME path), so the
-    /// strap fires band-side even when the phone is asleep / NOOP is suspended, the better solution.
-    /// The phone timer + OS backup notification stay as the belt-and-suspenders fallback and drive the
-    /// repeat-until-double-tap paging. Native arming self-gates on WHOOP 4.0 (`ble.isWhoop5` skip —
-    /// the 5/MG rev4 arm is unconfirmed) and yields to the upstream smart alarm (a strap holds ONE
-    /// firmware alarm register, and two alarms would clobber each other — `applySmartAlarm` keeps it).
-    func applyPhoneBuzzAlarm() {
-        guard behavior.phoneBuzzAlarmEnabled else {
-            phoneBuzzAlarmTimer?.invalidate()
-            phoneBuzzAlarmTimer = nil
-            silencePhoneBuzzStrap()
-            Self.cancelPhoneBuzzAlarmBackupNotification()
-            return
-        }
-        let next = Self.nextSmartAlarmDate(minutes: behavior.phoneBuzzAlarmMinutes,
-                                           weekdays: behavior.phoneBuzzAlarmWeekdays)
-        schedulePhoneBuzzAlarm(next: next)
-        // Native band-side arm (iOS, WHOOP 4.0): arm the strap's firmware alarm at the same next instant.
-        // Confirmed 4.0 path (SET_CLOCK + 9-byte SET_ALARM_TIME + readback, #535); skipped for 5/MG
-        // (unconfirmed, Puffin-gated inside armStrapAlarm) and while the smart alarm owns the register.
-        if !ble.isWhoop5, !behavior.smartAlarmEnabled, let next {
-            ble.armStrapAlarm(at: next)
-        }
-        Self.schedulePhoneBuzzAlarmBackupNotification(minutes: behavior.phoneBuzzAlarmMinutes,
-                                                      weekdays: behavior.phoneBuzzAlarmWeekdays,
-                                                      log: { [weak self] line in
-                                                          Task { @MainActor in self?.live.append(log: line) }
-                                                      })
-        // A connect just (re)settled: if the alarm time passed while the strap was away and we're still
-        // inside the grace window, fire the buzz now that a bond-backed link exists. Keep the repeat
-        // loop going so an alarm fired late still pages until a double-tap dismisses it.
-        if let pending = phoneBuzzAlarmPendingFireAt,
-           Date().timeIntervalSince(pending) <= Self.phoneBuzzAlarmGraceSeconds,
-           canBuzz {
-            phoneBuzzAlarmPendingFireAt = nil
-            live.append(log: "Phone buzz alarm: strap connected — firing the missed buzz; double-tap the band to silence it")
-            startPhoneBuzzAlarmRepeat(initial: true)
-        }
-    }
-
-    /// Poise the in-process single-fire Timer at the NEXT buzz-alarm instant. `next` is the date
-    /// `applyPhoneBuzzAlarm` already computed (same pure math), so the timer and the native strap arm
-    /// above target the same instant. Re-run after every fire so the alarm recurs each enabled day
-    /// without a manual re-arm. No-op when disabled or when no weekday matches.
-    private func schedulePhoneBuzzAlarm(next: Date?) {
-        phoneBuzzAlarmTimer?.invalidate()
-        phoneBuzzAlarmTimer = nil
-        guard behavior.phoneBuzzAlarmEnabled, let next else { return }
-        let timer = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.firePhoneBuzzAlarm(scheduled: next) }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        phoneBuzzAlarmTimer = timer
-    }
-
-    /// Fire the phone buzz alarm at (or just after) its scheduled instant. Buzzes the strap when a
-    /// bonded link exists; otherwise latches the miss for a connect-time retry inside the grace window.
-    /// Drops a fire that resumed far too late (a coalesced timer after suspension must not buzz hours
-    /// after the alarm). Always re-arms for the next enabled day.
-    private func firePhoneBuzzAlarm(scheduled: Date) {
-        phoneBuzzAlarmPendingFireAt = nil
-        let lateBy = Date().timeIntervalSince(scheduled)
-        guard lateBy <= Self.phoneBuzzAlarmGraceSeconds else {
-            live.append(log: "Phone buzz alarm: skipped a fire \(Int(lateBy / 60)) min late (outside the grace window)")
-            applyPhoneBuzzAlarm()
-            return
-        }
-        if canBuzz {
-            live.append(log: "Phone buzz alarm: buzzing the strap — double-tap the band to silence it")
-            startPhoneBuzzAlarmRepeat(initial: true)
-        } else {
-            phoneBuzzAlarmPendingFireAt = scheduled
-            live.append(log: "Phone buzz alarm: strap not connected at alarm time — will fire on the next connect if within the grace window")
-        }
-        applyPhoneBuzzAlarm()
-    }
-
-    /// Start (or restart) the repeating-buzz loop that keeps paging the strap every few seconds until
-    /// the wearer double-taps the band, the safety ceiling passes, or the link drops. `initial: true`
-    /// fires the first buzz immediately so the loop is never silent for the first interval; later
-    /// ticks just continue it. The loop's own tick cancels itself on unbond, on disable (via
-    /// `applyPhoneBuzzAlarm`), and on the ceiling.
-    private func startPhoneBuzzAlarmRepeat(initial: Bool) {
-        stopPhoneBuzzAlarmRepeat()
-        phoneBuzzAlarmRepeatStartedAt = Date()
-        if initial { ble.buzzStrapOnce() }
-        let timer = Timer(fire: Date().addingTimeInterval(Self.phoneBuzzAlarmRepeatIntervalSeconds),
-                          interval: Self.phoneBuzzAlarmRepeatIntervalSeconds, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.phoneBuzzAlarmRepeatTick() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        phoneBuzzAlarmRepeatTimer = timer
-    }
-
-    /// One repeating-buzz tick: re-buzz while still connected and inside the ceiling; otherwise end the
-    /// loop. Called from the repeat Timer on the main run loop, re-hopped to the main actor.
-    private func phoneBuzzAlarmRepeatTick() {
-        guard phoneBuzzAlarmRepeatTimer != nil else { return }
-        guard canBuzz else {
-            live.append(log: "Phone buzz alarm: strap disconnected — stopping the repeat buzz")
-            stopPhoneBuzzAlarmRepeat()
-            return
-        }
-        if let started = phoneBuzzAlarmRepeatStartedAt,
-           Date().timeIntervalSince(started) >= Self.phoneBuzzAlarmRepeatCeilingSeconds {
-            live.append(log: "Phone buzz alarm: repeat buzz hit the \(Int(Self.phoneBuzzAlarmRepeatCeilingSeconds / 60))-minute ceiling without a double-tap — stopping")
-            silencePhoneBuzzStrap()
-            return
-        }
-        ble.buzzStrapOnce()
-    }
-
-    /// Stop the repeating-buzz loop (and forget its start time). Called on disable, on unbond/disconnect
-    /// while paging, when the ceiling passes, and when the wearer double-taps the band (`handleDoubleTap`).
-    private func stopPhoneBuzzAlarmRepeat() {
-        phoneBuzzAlarmRepeatTimer?.invalidate()
-        phoneBuzzAlarmRepeatTimer = nil
-        phoneBuzzAlarmRepeatStartedAt = nil
-    }
-
-    /// Silence an actively-paging phone buzz alarm BOTH sides: stop the app's repeat loop AND tell the
-    /// STRAP to stop buzzing. The app-side loop stopping is not enough: each `buzzStrapOnce()` fires
-    /// RUN_ALARM (cmd 68), which leaves the strap's own alarm engine ringing until it receives a stop,
-    /// so after a double-tap the band kept buzzing until the app sent a stop. Sends STOP_HAPTICS (122,
-    /// the 4.0 clear for a wedged/looping pattern) + DISABLE_ALARM (69, the alarm-cancel, allowlisted on
-    /// 5/MG where 122 is a no-op), mirroring `buzzStrapOnce()`'s belt-and-suspenders. If the separate
-    /// FIRMWARE smart alarm is enabled, re-arms it afterward so disarming the phone buzz does not cancel
-    /// a real wake arm. Only sends when a repeat loop was actually ringing (avoids disarming on every
-    /// connect when the phone buzz feature is simply off). No-op when the link is down.
-    private func silencePhoneBuzzStrap() {
-        let wasRinging = phoneBuzzAlarmRepeatTimer != nil
-        stopPhoneBuzzAlarmRepeat()
-        guard wasRinging, canBuzz else { return }
-        live.append(log: "Phone buzz alarm: telling the strap to stop buzzing")
-        stopHaptics()
-        ble.disableStrapAlarm()
-        // DISABLE_ALARM cleared whatever was in the strap's single alarm register. If the smart alarm
-        // owns that register, re-apply it; otherwise, if the phone buzz alarm owns it (i.e. the phone
-        // buzz arm self-gated INTO the register because the smart alarm is off), re-apply `applyPhoneBuzzAlarm`
-        // to re-arm the NEXT enabled day's native arm — otherwise the double-tap that silenced today would
-        // cancel tomorrow's band-side wake. Idempotent, self-gated inside.
-        if behavior.smartAlarmEnabled {
-            applySmartAlarm()
-        } else if behavior.phoneBuzzAlarmEnabled {
-            applyPhoneBuzzAlarm()
-        }
-    }
-
     // MARK: - Physical inputs / wear automation
 
     private func handleDoubleTap() {
         let now = Date()
         guard now.timeIntervalSince(lastDoubleTapAt) > 1.2 else { return }   // debounce repeats
         lastDoubleTapAt = now
-        // Phone buzz alarm (fork): while its repeat page is active, a double-tap is the SILENCE gesture
-        // — stop the app-side loop AND tell the strap to stop (STOP_HAPTICS + DISABLE_ALARM). It takes
-        // precedence over the configured double-tap action so a slept-through alarm can't be dismissed
-        // into e.g. locking the screen. The loop stops on its own if it ever unbonds / hits the
-        // ceiling, so this is the user's explicit "I'm awake".
-        if phoneBuzzAlarmRepeatTimer != nil {
-            live.append(log: "Phone buzz alarm: double-tap silenced the buzz")
-            silencePhoneBuzzStrap()
-            return
-        }
         live.append(log: "Double-tap → \(behavior.doubleTapAction.label)")
         runMacAction(behavior.doubleTapAction, shortcut: behavior.doubleTapShortcut)
     }

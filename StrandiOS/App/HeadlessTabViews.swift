@@ -415,18 +415,18 @@ struct SettingsTab: View {
         return weekdayOrder.filter { days.contains($0) }.map { weekdayShorts[$0 - 1] }.joined(separator: ", ")
     }
 
-    /// Bridges the phone buzz alarm's minutes-since-midnight store value to a DatePicker's Date.
-    private var buzzTimeBinding: Binding<Date> {
+    /// Bridges the smart alarm's minutes-since-midnight store value to a DatePicker's Date.
+    private var alarmTimeBinding: Binding<Date> {
         Binding(
             get: {
                 var c = DateComponents()
-                c.hour = behavior.phoneBuzzAlarmMinutes / 60
-                c.minute = behavior.phoneBuzzAlarmMinutes % 60
+                c.hour = behavior.smartAlarmMinutes / 60
+                c.minute = behavior.smartAlarmMinutes % 60
                 return Calendar.current.date(from: c) ?? Date()
             },
             set: { date in
                 let c = Calendar.current.dateComponents([.hour, .minute], from: date)
-                behavior.phoneBuzzAlarmMinutes = (c.hour ?? 7) * 60 + (c.minute ?? 0)
+                behavior.smartAlarmMinutes = (c.hour ?? 7) * 60 + (c.minute ?? 0)
             }
         )
     }
@@ -453,22 +453,20 @@ struct SettingsTab: View {
         }
     }
 
-    /// The phone buzz alarm (fork): NOOP itself sends the confirmed strap-buzz command at the set time,
-    /// and on WHOOP 4.0 ALSO arms the strap's own firmware alarm (the confirmed SET_CLOCK + SET_ALARM_TIME
-    /// path), so the strap fires band-side even when NOOP is suspended. The app is usually alive overnight
-    /// as the sync agent, so the in-process timer still fires as the fallback; a repeating backup
-    /// notification covers the rest. While the strap is connected the buzz repeats until the wearer
-    /// double-taps the band.
+    /// The strap wake-alarm (native band-side alarm on WHOOP 4.0, confirmed #535). This is the headless
+    /// iOS twin of the macOS `SmartAlarmView.strapAlarmCard` (excluded from this target): NOOP arms the
+    /// strap's own firmware alarm over BLE so it buzzes at the wake time even when the phone is asleep
+    /// or NOOP is closed; a repeating backup notification covers the times the phone isn't there.
     @ViewBuilder private var alarmSection: some View {
         Section {
-            Toggle(isOn: $behavior.phoneBuzzAlarmEnabled) {
-                Label("Buzz my strap from the phone", systemImage: "iphone.radiowaves.left.and.right")
+            Toggle(isOn: $behavior.smartAlarmEnabled) {
+                Label("Wake me with a strap buzz", systemImage: "alarm.fill")
             }
-            if behavior.phoneBuzzAlarmEnabled {
-                DatePicker("Buzz at", selection: buzzTimeBinding, displayedComponents: .hourAndMinute)
+            if behavior.smartAlarmEnabled {
+                DatePicker("Wake at", selection: alarmTimeBinding, displayedComponents: .hourAndMinute)
                 HStack(spacing: 8) {
                     ForEach(Self.weekdayOrder, id: \.self) { dow in
-                        let selected = Self.daySelected(dow, in: behavior.phoneBuzzAlarmWeekdays)
+                        let selected = Self.daySelected(dow, in: behavior.smartAlarmWeekdays)
                         Text(String(Self.weekdayShorts[dow - 1].prefix(1)))
                             .font(.caption)
                             .foregroundStyle(selected ? StrandPalette.surfaceBase : StrandPalette.textSecondary)
@@ -476,24 +474,24 @@ struct SettingsTab: View {
                             .background(selected ? StrandPalette.accent : StrandPalette.surfaceInset, in: Circle())
                             .contentShape(Circle())
                             .onTapGesture {
-                                behavior.phoneBuzzAlarmWeekdays = Self.toggledDay(dow, in: behavior.phoneBuzzAlarmWeekdays)
+                                behavior.smartAlarmWeekdays = Self.toggledDay(dow, in: behavior.smartAlarmWeekdays)
                             }
                     }
                 }
-                Text(Self.weekdaySummary(behavior.phoneBuzzAlarmWeekdays))
+                Text(Self.weekdaySummary(behavior.smartAlarmWeekdays))
                     .font(.caption)
                     .foregroundStyle(StrandPalette.textTertiary)
             }
         } header: {
             Text("Alarms")
         } footer: {
-            Text(behavior.phoneBuzzAlarmEnabled
-                 ? "On WHOOP 4.0 this arms the strap's own firmware alarm AND sends the confirmed buzz here, so it fires band-side even when NOOP is closed; on other straps it's the phone-driven buzz while the app runs, plus a backup notification for when it isn't. While the strap is connected the buzz repeats every few seconds until you double-tap the band. It needs a connection at that moment, or within half an hour after."
-                 : "Have NOOP buzz your strap from the phone at a time you set — on WHOOP 4.0 it also arms the strap's own band-side alarm.")
+            Text(behavior.smartAlarmEnabled
+                 ? "Arms the strap itself, so it buzzes at your wake time even if your phone is asleep or NOOP is closed. Sends the exact alarm command the official app sends, confirmed buzzing on a real WHOOP 4.0 (#535). We also schedule a backup notification at the same time, but a sideloaded build can't sound a guaranteed wake, so keep your phone's Clock alarm for anything you truly can't miss."
+                 : "Arm the strap to buzz at a wake time, powered by the strap's own firmware — it fires even with NOOP closed.")
         }
-        .onChange(of: behavior.phoneBuzzAlarmEnabled) { _ in model.applyPhoneBuzzAlarm() }
-        .onChange(of: behavior.phoneBuzzAlarmMinutes) { _ in model.applyPhoneBuzzAlarm() }
-        .onChange(of: behavior.phoneBuzzAlarmWeekdays) { _ in model.applyPhoneBuzzAlarm() }
+        .onChange(of: behavior.smartAlarmEnabled) { _ in model.applySmartAlarm() }
+        .onChange(of: behavior.smartAlarmMinutes) { _ in model.applySmartAlarm() }
+        .onChange(of: behavior.smartAlarmWeekdays) { _ in model.applySmartAlarm() }
     }
 }
 #endif

@@ -182,57 +182,37 @@ On a merge, `AppModel.swift` is **upstream base + two headless patches** (do not
 > `SiriShortcutsSettingsView.swift`, `StrandiOS/System/HomeScreenQuickActions.swift` are **not** in
 > the diff — they are identical to upstream and need no special handling.
 
-### 3.9 Phone buzz alarm (fork feature; both platforms' app targets)
-A strap-buzz alarm for when the strap's firmware alarm register alone won't be trusted. On iOS + WHOOP
-4.0 it is the **better solution**: NOOP arms the strap's own firmware alarm (the confirmed 4.0
-SET_CLOCK + SET_ALARM_TIME path) so the strap fires band-side even with the app suspended, AND sends
-the validated one-shot buzz command (`BLEManager.buzzStrapOnce()`, acked `patternId=2` `[2,3,0,0,0]`)
-at a user-set minute-of-day + weekday set (empty = every day) as the belt-and-suspenders fallback. It
-reuses the smart alarm's pure next-fire math (`nextSmartAlarmDate`) and its OS-backup-notification
-pattern (`scheduleDailyBackupNotification(identifierBase:title:body:minutes:weekdays:log:)`). Rationale:
-the firmware alarm packet alone never reliably fired, so the fork arms the strap natively AND buzzes it
-directly on a link it owns.
+### 3.9 Alarm: native WHOOP 4.0 band-side alarm only (fork)
+The fork's alarm story converged on the **native band-side alarm**: the upstream smart alarm
+(`AppModel.applySmartAlarm`) arms the strap's own firmware alarm over BLE — SET_CLOCK + the confirmed
+9-byte SET_ALARM_TIME path, **confirmed buzzing on a real WHOOP 4.0** (community wire capture +
+on-device test, #535) — so the strap fires even when the phone is asleep or NOOP is closed.
 
-- `Strand/Data/BehaviorStore.swift`: `phoneBuzzAlarmEnabled` / `phoneBuzzAlarmMinutes` (default
-  `7*60`) / `phoneBuzzAlarmWeekdays` (`Set<Int>`, empty = every day), persisted under
-  `K.phoneBuzzOn` / `K.phoneBuzzTime` / `K.phoneBuzzWeekdays` (`behavior.phoneBuzz*`).
-- `Strand/App/AppModel.swift`: `phoneBuzzAlarmTimer` (in-process single-fire `Timer` on
-  `RunLoop.main` `.common` mode, re-poise after each fire), `phoneBuzzAlarmPendingFireAt`,
-  `applyPhoneBuzzAlarm()` (arm/re-arm/disarm + pending-miss flush on `connectSettled`),
-  `firePhoneBuzzAlarm(scheduled:)` with a **30-minute grace** (`phoneBuzzAlarmGraceSeconds`) —
-  a fire that resumed too late is dropped, not buzzed hours late; a fire while the strap was away
-  latches a pending miss flushed on the next connect inside the window. While the strap is
-  connected the buzz **repeats every 8 s** (`phoneBuzzAlarmRepeatIntervalSeconds`) until the wearer
-  **double-taps the band** (`handleDoubleTap` stops the loop), the link drops, or a 30-minute safety
-  ceiling (`phoneBuzzAlarmRepeatCeilingSeconds`) passes — a slept-through alarm keeps paging instead
-  of ending at one buzz. **Important:** silencing must also tell the STRAP to stop — each
-  `buzzStrapOnce()` fires `RUN_ALARM`, which leaves the strap's own alarm engine ringing until it
-  receives a stop, so a double-tap alone left the band buzzing until `stopHaptics()` (122) +
-  `ble.disableStrapAlarm()` (69) were sent (`silencePhoneBuzzStrap()`; re-arms whichever alarm owns
-  the register afterward). **Fork evolution (iOS, WHOOP 4.0):** the alarm now ALSO arms the strap's
-  own firmware register on WHOOP 4.0 (the confirmed SET_CLOCK + 9-byte SET_ALARM_TIME path, #535)
-  inside `applyPhoneBuzzAlarm`, so the strap fires band-side even with NOOP suspended — the better
-  solution — while the phone timer + OS backup stay as the belt-and-suspenders fallback/pager. The
-  native arm self-gates on WHOOP 4.0 (`ble.isWhoop5` skip; the 5/MG rev4 arm is unconfirmed) and
-  yields to the upstream smart alarm (a strap holds ONE firmware-alarm register). Arms itself in
-  `init` (line ~343) and on every `connectSettled` (~334).
-- `Strand/Screens/SmartAlarmView.swift` (macOS surface, `"Screens"` is excluded from the `NOOPiOS`
-  target — see the `project.yml` note in §3.6): `phoneBuzzAlarmCard` + `phoneBuzzTimeBinding`
-  (minutes-since-midnight ↔ `DatePicker` bridge) + `weekdayPicker(for:)`. Footer copy states the
-  honest limits (fires while NOOP is running; straps connected at buzz time repeat until a
-  band double-tap dismisses them, with a half-hour grace + safety ceiling).
-- `StrandiOS/App/HeadlessTabViews.swift` (iOS surface — the fork duplicated the control set here
-  because `SmartAlarmView` is macOS-only in this build): Alarms `Section` in `SettingsTab` with a
-  toggle, a compact `DatePicker`, Monday-first weekday chips, summary + honest footer (including the
-  repeat-until-double-tap behavior), and `.onChange(of:)` → `model.applyPhoneBuzzAlarm()`.
-  `SettingsTab` reads `BehaviorStore` from the environment.
+**History:** the fork originally ADDED a "phone buzz alarm" (a phone-driven timer that sent the
+one-shot `buzzStrapOnce()` buzz at the set time, repeated every 8 s until a double-tap) because the
+firmware-alarm packet was thought unreliable. Once the native 4.0 alarm was confirmed working, the
+fork **removed that phone-driven alarm entirely** in favour of the native one. The removal made four
+app-target edits: `BehaviorStore` (dropped the `phoneBuzz*` trio + keys), `AppModel` (dropped
+`applyPhoneBuzzAlarm` / the repeat-loop / `silencePhoneBuzzStrap` / the phone-buzz backup notification,
+and restored `onSmartAlarmFired` + `handleDoubleTap` to smart-alarm-only), `SmartAlarmView` (macOS)
+and `HeadlessTabViews` (iOS). No schema/`.noopbak` change; no Android twin needed.
+
+What remains, per platform:
+- `Strand/App/AppModel.swift` — `applySmartAlarm()` (upstream, arms/disarms the strap firmware alarm +
+  the best-effort iOS backup notification), `scheduleDailySmartAlarmRearm()` (daily re-arm so an
+  always-on strap keeps waking the user past the first fire), and the `STRAP_DRIVEN_ALARM_EXECUTED`
+  re-arm via `onSmartAlarmFired`. Unchanged from upstream.
+- `Strand/Screens/SmartAlarmView.swift` (macOS surface, `"Screens"` excluded from `NOOPiOS` —
+  `project.yml` note in §3.6): `strapAlarmCard` + `weekdayPicker(for:)`. The fork's one-time
+  `phoneBuzzAlarmCard` addition is gone (the file is now upstream-identical for the alarm surface).
+- `StrandiOS/App/HeadlessTabViews.swift` (iOS surface — `SmartAlarmView` is macOS-only in this build,
+  so the fork duplicates the strap-alarm control set here): Alarms `Section` in `SettingsTab` with a
+  toggle, a compact `DatePicker` (`alarmTimeBinding`), Monday-first weekday chips, summary + honest
+  footer, and `.onChange(of:)` → `model.applySmartAlarm()`. `SettingsTab` reads `BehaviorStore` from
+  the environment.
 - `StrandiOS/App/StrandiOSApp.swift`: injects `.environmentObject(model.behavior)` and re-arms
-  `model.applyPhoneBuzzAlarm()` in the `scenePhase == .active` handler (beside the smart alarm), so a
-  suspension can't permanently lose the timer.
-
-No schema/`.noopbak` change; no Android twin needed (it is an iOS-headless fork feature using an
-iOS/macOS app-path buzz — if Android ever mirrors it, reuse the same beat + graceful-window
-semantics).
+  `model.applySmartAlarm()` in the `scenePhase == .active` handler, so a suspension can't permanently
+  lose the single-instant firmware arm (iOS can't re-arm while suspended).
 
 ---
 
@@ -379,13 +359,12 @@ Whenever upstream tags a new release, bring it into `local`:
 - **AppModel**: confirm `WidgetSnapshot.publish` was not re-added to `refreshAfterCompletedBackfill`
       and `CoupledView` is still macOS-gated (a reintroduction breaks the iOS build with
       "type 'AppModel' has no member 'polarDebugLoggingKey'" or "cannot find 'CoupledView'").
-    - **Phone buzz alarm (§3.9)**: re-apply the `BehaviorStore` trio, the `AppModel` timer/grace/pending
-      machinery, the SmartAlarmView card (macOS), the HeadlessTabViews Alarms section (iOS), the
-      `StrandiOSApp` `model.behavior` injection + scenePhase re-arm, and the repeat-until-double-tap
-      loop + strap-side silence (`silencePhoneBuzzStrap`). Watch for upstream having refactored
-      `nextSmartAlarmDate`, the backup-notification helpers, or `applySmartAlarm` — the fork delegates
-      to all three (silence re-arms the firmware smart alarm after the disable, so it must stay safe to
-      call from the phone-buzz path).
+    - **Phone buzz alarm removed (§3.9)**: the fork deleted its one-time phone-driven alarm in favour of
+      the confirmed native WHOOP 4.0 alarm. On a merge, confirm none of `phoneBuzz*` /
+      `applyPhoneBuzzAlarm` / the repeat-loop / `silencePhoneBuzzStrap` were re-introduced from
+      upstream and that the iOS `HeadlessTabViews` Alarms section still drives `model.applySmartAlarm()`.
+      Watch for upstream having refactored `nextSmartAlarmDate`, the backup-notification helpers, or
+      `applySmartAlarm` — the iOS surface delegates to all three.
    - **project.yml**: confirm the headless target set survived (no APP_GROUP_ID / widget / watch /
      LiveActivity / StrandiOSShared) and `StrandTests` still excludes `WidgetSnapshotTests.swift`.
    - **HealthKitBridge**: confirm the `wake − 30 min` vitals offset is intact (noon remains the

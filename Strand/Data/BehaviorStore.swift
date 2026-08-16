@@ -42,18 +42,6 @@ final class BehaviorStore: ObservableObject {
     /// "every day" — the backward-compatible default for anyone upgrading from before per-day scheduling.
     @Published var smartAlarmWeekdays: Set<Int> { didSet { d.set(Array(smartAlarmWeekdays).sorted(), forKey: K.alarmWeekdays) } }
 
-    // MARK: Phone buzz alarm (fork: the app buzzes the strap FROM the phone at a set time)
-    /// The phone-driven buzz alarm. Unlike `smartAlarmEnabled` (which arms the strap's FIRMWARE alarm
-    /// over BLE), this makes the APP itself send the confirmed one-shot strap buzz at the chosen time —
-    /// the command channel that demonstrably vibrates a bonded strap, independent of whether the
-    /// firmware alarm-register packet took. Default OFF.
-    @Published var phoneBuzzAlarmEnabled: Bool { didSet { d.set(phoneBuzzAlarmEnabled, forKey: K.phoneBuzzOn) } }
-    /// Target buzz time, minutes since local midnight.
-    @Published var phoneBuzzAlarmMinutes: Int { didSet { d.set(phoneBuzzAlarmMinutes, forKey: K.phoneBuzzTime) } }
-    /// Weekdays the buzz alarm fires on (Calendar weekday numbers: 1 = Sun … 7 = Sat). Empty = every day
-    /// — the same convention as `smartAlarmWeekdays`.
-    @Published var phoneBuzzAlarmWeekdays: Set<Int> { didSet { d.set(Array(phoneBuzzAlarmWeekdays).sorted(), forKey: K.phoneBuzzWeekdays) } }
-
     // MARK: Illness early-warning
     @Published var illnessWatch: Bool { didSet { d.set(illnessWatch, forKey: K.illness) } }
 
@@ -85,9 +73,6 @@ final class BehaviorStore: ObservableObject {
         static let alarmOn = "behavior.smartAlarmEnabled"
         static let alarmTime = "behavior.smartAlarmMinutes"
         static let alarmWeekdays = "behavior.smartAlarmWeekdays"
-        static let phoneBuzzOn = "behavior.phoneBuzzAlarmEnabled"
-        static let phoneBuzzTime = "behavior.phoneBuzzAlarmMinutes"
-        static let phoneBuzzWeekdays = "behavior.phoneBuzzAlarmWeekdays"
         // "behavior.smartAlarmWindow" retired: it was stored but never read (no wake-window
         // watcher ever shipped). The defaults key is left orphaned on purpose — harmless, and
         // preserved should a real light-sleep watcher ever land.
@@ -113,9 +98,6 @@ final class BehaviorStore: ObservableObject {
         // Stored as a plain [Int]; only valid weekday numbers (1…7) are kept so a corrupted defaults
         // entry can never schedule against a bogus day. Empty (or all 7) = every day.
         smartAlarmWeekdays = Set((d.array(forKey: K.alarmWeekdays) as? [Int] ?? []).filter { (1...7).contains($0) })
-        phoneBuzzAlarmEnabled = d.object(forKey: K.phoneBuzzOn) as? Bool ?? false
-        phoneBuzzAlarmMinutes = d.object(forKey: K.phoneBuzzTime) as? Int ?? 7 * 60
-        phoneBuzzAlarmWeekdays = Set((d.array(forKey: K.phoneBuzzWeekdays) as? [Int] ?? []).filter { (1...7).contains($0) })
         illnessWatch = d.object(forKey: K.illness) as? Bool ?? false
         batteryAlerts = d.object(forKey: K.batteryAlerts) as? Bool ?? true
         batteryPredictiveAlerts = d.object(forKey: K.batteryPredictiveAlerts) as? Bool ?? true
