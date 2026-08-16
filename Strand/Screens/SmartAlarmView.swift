@@ -305,7 +305,7 @@ struct SmartAlarmView: View {
                     .frame(minHeight: 42)
                     Divider().overlay(StrandPalette.hairline)
                     weekdayPicker(for: $behavior.phoneBuzzAlarmWeekdays)
-                    Text("Honest limits: it fires only while NOOP is running (the app is usually alive overnight as your connected strap's sync agent), and we schedule a backup notification at the same time for the moments it isn't. The strap must be connected at the moment of the buzz, or within half an hour after.")
+                    Text("Honest limits: it fires only while NOOP is running (the app is usually alive overnight as your connected strap's sync agent), and we schedule a backup notification at the same time for the moments it isn't. While the strap is connected the buzz repeats every few seconds until you double-tap the band (or a safety ceiling stops it); it needs a connection at that moment, or within half an hour after.")
                         .font(StrandFont.footnote)
                         .foregroundStyle(StrandPalette.textTertiary)
                         .frame(maxWidth: .infinity, alignment: .leading)
