@@ -1,0 +1,117 @@
+#if os(iOS)
+import SwiftUI
+import StrandDesign
+import UserNotifications
+
+/// iOS entry point — a bare, headless shell over `RootTabView`.
+///
+/// Unlike the macOS menu-bar app and the old full iOS app, this build has no analytics UI and no
+/// widget/Live-Activity/watch satellites. It is a pseudo-headless sync agent: it pairs a band, keeps
+/// the Apple Health pipe fed (import + write-back), and runs background catch-up on foreground. All
+/// the data-analysis / formula / pairing / HealthKit tooling still lives in the build and runs
+/// headlessly — only the screens are gone.
+@main
+struct StrandiOSApp: App {
+    @StateObject private var model: AppModel
+    @StateObject private var health: HealthKitBridge
+
+    @Environment(\.scenePhase) private var scenePhase
+    /// Appearance preference (System/Light/Dark). Default follows the OS; the Settings tab writes it.
+    @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
+
+    init() {
+        // #1008: pin the pre-change Overnight-only default for existing installs before
+        // anything reads it. Idempotent; a no-op on fresh installs and after the first launch.
+        PuffinExperiment.migrateContinuousHrvOvernightDefault()
+        #if DEBUG
+        // DEBUG-only promo-screenshot harness: when launched with `--demo-hour <Int>`, pin Today to that
+        // hour's day-cycle scene + a per-hour stat frame. No-op (active stays nil) when the arg is absent.
+        // MUST live here, not in StrandApp.swift — that is the macOS @main and is excluded from the iOS
+        // target, so the hook there never runs on iOS.
+        DemoDayHarness.applyLaunchArgsIfNeeded()
+        #endif
+        // Foreground presentation: without a delegate, iOS suppresses a notification's banner while the app
+        // is open, so a smart-alarm or wind-down reminder fired with NOOP foregrounded shows nothing.
+        // Register before the first scene so any early-fired notification is presented.
+        UNUserNotificationCenter.current().delegate = NotificationPresenter.shared
+        let model = AppModel()
+        _model = StateObject(wrappedValue: model)
+        let bridge = HealthKitBridge(
+            repo: model.repo,
+            appleDeviceId: model.appleDeviceId,
+            noopDeviceId: model.deviceId
+        )
+        _health = StateObject(wrappedValue: bridge)
+        // #1021: publish to Apple Health when an offload lands, not only on foreground entry — the
+        // scenePhase pass below starts the offload and wrote to Health in parallel with it, so a night
+        // synced on open only reached Health at the next launch. Weak so the scene owns the bridge's
+        // lifetime; the bridge no-ops unless Health was authorized.
+        model.healthWriteBack = { [weak bridge] in await bridge?.writeBackAfterNewData() }
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            RootTabView()
+                .environmentObject(model)
+                .environmentObject(model.ble)
+                .environmentObject(model.live)
+                .environmentObject(model.repo)
+                .environmentObject(model.profile)
+                .environmentObject(health)
+                .preferredColorScheme(AppearanceMode.resolve(appearanceRaw).colorScheme)
+                .environment(\.locale, AppLanguage.activeLocale)
+                // #581: the `noop://import-health` deep link the iOS Shortcut opens after building the
+                // HealthKit-free payload. Filter on the host so other future schemes don't trip the
+                // importer; macOS never registers the scheme so this stays iOS-only.
+                .onOpenURL { url in
+                    if url.host == "import-health" {
+                        model.handleHealthImportURL(url)
+                    }
+                }
+                .alert("Import Apple Health data?", isPresented: Binding(
+                    get: { model.pendingShortcutHealthImport != nil },
+                    set: { showing in
+                        if !showing { model.cancelPendingHealthImport() }
+                    }
+                )) {
+                    Button("Import") { model.confirmPendingHealthImport() }
+                    Button("Cancel", role: .cancel) { model.cancelPendingHealthImport() }
+                } message: {
+                    if let pending = model.pendingShortcutHealthImport {
+                        Text("A Shortcut wants to add \(pending.daysCount) days and \(pending.workoutsCount) workouts to the Apple Health import source.")
+                    } else {
+                        Text("A Shortcut wants to add data to the Apple Health import source.")
+                    }
+                }
+        }
+        // HealthKit authorization is intentionally NOT requested on launch. The system permission
+        // dialog without prior in-app rationale violates Apple HIG / App Review guidance instead of
+        // showing context; it is requested from an explicit user action ("Enable Apple Health" on the
+        // Sync tab). `refreshAuthIfPreviouslyGranted` re-primes `auth` for users who already granted
+        // access (reads write/share status only, never prompts) so background syncs resume, and
+        // `HealthKitBridge.sync` guards on `auth == .authorized`, keeping this trigger a safe no-op
+        // until the user opts in.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                // Re-arm the strap's smart alarm on foreground: the firmware alarm is a single instant
+                // and iOS can't re-arm it while suspended, so it would otherwise fire once and stop.
+                model.applySmartAlarm()
+                // #267: pull a reasonably fresh sync on open rather than waiting for the 900s periodic
+                // timer or an incidental reconnect. Floored at 90s and never clock/empty-streak-suppressed
+                // (BackfillPolicy.shouldRun's .foreground case), so this is a safe no-op on rapid re-opens.
+                model.ble.requestSync(.foreground)
+                Task {
+                    health.refreshAuthIfPreviouslyGranted()
+                    await HealthSyncRefreshCoordinator.run(
+                        sync: { await health.sync() },
+                        refresh: {
+                            await model.refreshAfterAppleHealthSync(
+                                authorized: health.auth == .authorized)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+#endif

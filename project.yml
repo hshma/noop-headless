@@ -1,0 +1,332 @@
+name: Strand
+options:
+  deploymentTarget:
+    macOS: "13.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+  # Base/development language. The in-source UI strings are authored in English (US);
+  # the String Catalog (Strand/Resources/Localizable.xcstrings) carries this as the
+  # source language and is where additional languages are added.
+  developmentLanguage: en
+# Project-level xcconfig: Xcode layers this beneath every target's OWN configFiles (a target-level
+# xcconfig only shadows keys it redefines itself), so this is the one place BUNDLE_ID_PREFIX is
+# defined — every target picks it up automatically, including Strand/StrandTests/NOOPiOS, which also
+# carry Strand/Oura/OuraConfig.xcconfig for their unrelated Oura credentials. See Config/BundleId.xcconfig.
+configFiles:
+  Debug: Config/BundleId.xcconfig
+  Release: Config/BundleId.xcconfig
+settings:
+  base:
+    MARKETING_VERSION: "10.0.0"
+    # iOS build number (CFBundleVersion). GLOBAL so the iOS app AND its widget extension inherit the
+    # SAME value — they must match or iOS warns "extension version must match parent app" (#416).
+    # macOS sets its own CFBundleVersion on the Strand target and is unaffected by this.
+    CURRENT_PROJECT_VERSION: "219"
+    SWIFT_VERSION: "5.0"
+    # Emit localizable strings so Xcode auto-extracts every LocalizedStringKey into the
+    # String Catalog on build (the English (US) base entries).
+    SWIFT_EMIT_LOC_STRINGS: YES
+    SWIFT_STRICT_CONCURRENCY: minimal
+    CODE_SIGN_STYLE: Automatic
+    # Build for both Apple Silicon and Intel so the release runs on every Mac.
+    ARCHS: "$(ARCHS_STANDARD)"
+  configs:
+    Release:
+      # Distribution builds must produce a universal binary, not just the host arch.
+      ONLY_ACTIVE_ARCH: NO
+packages:
+  # Renders the Coach's LLM replies (GitHub-flavored Markdown — bold, lists,
+  # headings, tables). Pinned exactly for reproducible community builds.
+  MarkdownUI:
+    url: https://github.com/gonzalezreal/swift-markdown-ui
+    exactVersion: 2.4.1
+  WhoopProtocol:
+    path: Packages/WhoopProtocol
+  WhoopStore:
+    path: Packages/WhoopStore
+  StrandAnalytics:
+    path: Packages/StrandAnalytics
+  StrandImport:
+    path: Packages/StrandImport
+  StrandDesign:
+    path: Packages/StrandDesign
+  # Clean-room local Oura ring BLE protocol (framing, auth, decoders, driver). Pure value types,
+  # zero CoreBluetooth, so it stays headless/JVM-testable; the app target imports it for OuraLiveSource.
+  OuraProtocol:
+    path: Packages/OuraProtocol
+  # Compresses the full-database `.noopbak` backup (single-entry deflate ZIP) in DataBackup.swift.
+  # Already resolved transitively via StrandImport; linked directly so the app target can
+  # `import ZIPFoundation`. Same exact version as StrandImport's, so SPM resolves one copy.
+  # Supply-chain: pinned EXACT (not `from:`) so a clean resolve can't auto-pull a newer —
+  # potentially compromised — upstream release. Bump deliberately, in lockstep with the
+  # Packages/*/Package.swift exact constraints and the committed Package.resolved.
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation.git
+    exactVersion: 0.9.20
+targets:
+  Strand:
+    type: application
+    platform: macOS
+    deploymentTarget: "13.0"
+    sources:
+      - path: Strand
+        excludes:
+          - "Resources/Info.plist"
+          - "Resources/Strand.entitlements"
+          # The liquid Today is now cross-platform: its iOS-only chrome (topBarTrailing / navigationBarTitleDisplayMode
+          # / presentationCompactAdaptation / two-param onChange / sensoryFeedback) is guarded, so the mac split-view
+          # shell hosts LiquidTodayView too. All Liquid/* now compile into the mac target.
+    # Oura BYO-app OAuth credentials. OuraConfig.xcconfig is a tracked wrapper that optionally
+    # includes the untracked, gitignored Strand/Oura/OuraSecrets.xcconfig (template at
+    # OuraSecrets.example.xcconfig) — absent secrets leave the $(OURA_*) references in the
+    # info.properties below empty, which disables the Oura Cloud lane at runtime.
+    configFiles:
+      Debug: Strand/Oura/OuraConfig.xcconfig
+      Release: Strand/Oura/OuraConfig.xcconfig
+    info:
+      path: Strand/Resources/Info.plist
+      properties:
+        CFBundleName: NOOP
+        CFBundleDisplayName: NOOP
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "198"
+        LSMinimumSystemVersion: "13.0"
+        LSApplicationCategoryType: public.app-category.healthcare-fitness
+        NSBluetoothAlwaysUsageDescription: "NOOP connects directly to your WHOOP strap over Bluetooth to read heart rate, R-R intervals, battery, and sensor data locally on your Mac. Nothing leaves your device."
+        NSLocationWhenInUseUsageDescription: "NOOP records your route during an outdoor workout to show distance, pace, and a map. The route stays on your device. Nothing leaves it."
+        # The AI Coach's "Custom (OpenAI-compatible)" provider talks to a LOCAL LLM server over plain
+        # HTTP on loopback (Ollama / LM Studio / llama.cpp at http://localhost:…). ATS blocks cleartext
+        # by default; NSAllowsLocalNetworking exempts loopback/.local/unqualified hosts ONLY — public
+        # HTTPS endpoints are unaffected. No arbitrary-loads blanket exemption.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        # Oura BYO-app OAuth credentials (values come from configFiles above); read at runtime via
+        # OuraCredentials.fromBundle. Absent/blank values cleanly disable the Connect-Oura lane.
+        OURA_CLIENT_ID: $(OURA_CLIENT_ID)
+        OURA_CLIENT_SECRET: $(OURA_CLIENT_SECRET)
+        OURA_REDIRECT_URI: $(OURA_REDIRECT_URI)
+        # Registers the noop:// URL scheme so ASWebAuthenticationSession's OAuth redirect
+        # (noop://oura/callback) reaches OuraOAuthProvider instead of bouncing off the OS.
+        CFBundleURLTypes:
+          - CFBundleURLSchemes: [noop]
+    entitlements:
+      path: Strand/Resources/Strand.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.device.bluetooth: true
+        com.apple.security.files.user-selected.read-write: true
+        # Outbound client access — used ONLY by the opt-in, consent-gated, BYOK AI Coach.
+        # The ad-hoc distributed build applies NO entitlements (unsigned build + ad-hoc
+        # re-sign), so this matters only for a SIGNED/sandboxed build (where the sandbox
+        # otherwise blocks the Coach's request — #128). Data path stays network-free.
+        com.apple.security.network.client: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).noop.staging
+        PRODUCT_NAME: "NOOP Staging"
+        # Pin the Swift module name so `@testable import Strand` resolves even though PRODUCT_NAME is
+        # NOOP — the test target and shared sources refer to the app module as `Strand`.
+        PRODUCT_MODULE_NAME: Strand
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+        # Hardened Runtime closes the DYLD_INSERT_LIBRARIES injection vector for the
+        # distributed (ad-hoc) build. The app uses no JIT / unsigned-exec memory, so it's safe.
+        ENABLE_HARDENED_RUNTIME: YES
+        COMBINE_HIDPI_IMAGES: YES
+    dependencies:
+      - package: WhoopProtocol
+      - package: WhoopStore
+      - package: StrandAnalytics
+      - package: StrandImport
+      - package: StrandDesign
+      - package: MarkdownUI
+      - package: ZIPFoundation
+      - package: OuraProtocol
+  StrandTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "13.0"
+    sources:
+      - StrandTests
+      # WidgetSnapshot (and with it StrandiOSShared/) was removed with the stripped iOS widget target,
+      # so its AltStore App Group resolver no longer compiles into the test bundle.
+    # Same wrapper as the app target, so the OURA_CLOUD_IMPORT-gated Oura tests compile exactly
+    # when the app's Oura lane does (flag + creds both come from the untracked OuraSecrets.xcconfig).
+    configFiles:
+      Debug: Strand/Oura/OuraConfig.xcconfig
+      Release: Strand/Oura/OuraConfig.xcconfig
+    dependencies:
+      - target: Strand
+      - package: WhoopProtocol
+      - package: WhoopStore
+      - package: OuraProtocol
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).strandtests
+        # Host the unit tests in the app so `@testable import Strand` links against the real app module.
+        # NOTE: must track the app target's PRODUCT_NAME ("NOOP Staging" since the staging rename).
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/NOOP Staging.app/Contents/MacOS/NOOP Staging"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+  # ---------------------------------------------------------------------------
+  # iOS app target (community build-from-source; never distributed via the App
+  # Store — NOOP stays anonymous). Reuses the shared packages + the strand's
+  # data/BLE/collect/analytics sources, but the iOS shell is now a HEADLESS
+  # HealthKit sync agent: it only pairs a band, reports when Apple Health was
+  # last updated, syncs/updates in the background, and adjusts settings. All the
+  # data-analysis/formula/pairing/HealthKit code stays present below and runs
+  # headlessly; the analytics UI screens, Liquid redesign views, widgets, Live
+  # Activity and the embedded watch app are stripped from this build. See docs/IOS.md.
+  NOOPiOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Strand
+        excludes:
+          - "Resources/Info.plist"
+          - "Resources/Strand.entitlements"
+          - "Resources/Assets.xcassets"
+          - "App/StrandApp.swift"
+          - "App/RootView.swift"
+          # ContentView embeds RootView() (the macOS NavigationSplitView sidebar shell), which is
+          # excluded above — so ContentView cannot compile on iOS. The iOS shell is the headless
+          # RootTabView, wired in StrandiOS/App/StrandiOSApp.swift. Without this exclude the iOS
+          # target fails to resolve RootView().
+          - "App/ContentView.swift"
+          - "App/TabRoute.swift"    # screen routing payloads; only the (stripped) analytics UI used them
+          - "App/MoreSectionPrefs.swift"  # macOS/iOS More-tab section prefs; no headless shell uses it
+          - "MenuBar"
+          - "Data/NotificationSettingsStore.swift"
+          - "Screens/NotificationSettingsView.swift"
+          # iOS-only widget/watch support pulled OUT of the STRAND shared sources. The phone-side
+          # watch link is watch-infra — the watchOS app + iOS widget extension are stripped from this
+          # build, so the bridge (which reads TodayView's fresh Rest score) has no consumers. macOS
+          # keeps it via its own #if os(iOS) guard (no-op) — see project-level comments.
+          - "Data/WatchSessionBridge.swift"
+          # macOS-only AppIntents (BuzzStrap/MarkMoment) — iOS uses StrandiOS/System/NOOPAppIntents.swift.
+          # Without this exclude both compile into the iOS target and collide on NOOPAppIntents.stringsdata.
+          - "System/NOOPAppIntents.swift"
+          # Stripped headless-build surface: analytics/Liquid UI + the notebook/shortcut-catalog
+          # formatting screens. (The small data/formatting types the retained code used were relocated
+          # to Strand/Data/ and Strand/System/ — see PageCacheModels, FusedRecord, LabBookFormat,
+          # StrainRangeFormat, SyncChipState, BiofeedbackPrefs, AvatarImage.)
+          - "Screens"
+          - "Liquid"
+      - path: StrandiOS
+        excludes:
+          - "Resources/Info.plist"
+          - "Resources/NOOP.entitlements"
+          # Stripped iOS support: widget publish / Live Activity control (the NOOPiOSWidgets extension
+          # is removed from this build), Home Screen quick actions, Siri App Intents, and the Shortcut
+          # (Documents) import/export views. HealthKitBridge + the headless shell views stay.
+          - "Widgets"
+          - "System/HomeScreenQuickActions.swift"
+          - "System/NOOPAppIntents.swift"
+          - "App/AppModel+iOS.swift"
+          - "App/SiriShortcutsSettingsView.swift"
+          - "App/ShortcutExportSettingsView.swift"
+      # The Add-a-device wizard is re-included on its own even though Screens/ is otherwise excluded,
+      # so the headless iOS build keeps the full pairing flow. It is self-contained apart from
+      # `SignalBars` (moved to Strand/System/) and the shared StrandDesign/WhoopStore/BLE types.
+      - path: Strand/Screens/AddDeviceWizard.swift
+    # Same tracked wrapper as the macOS target (Strand/Oura/ is shared, not per-platform).
+    configFiles:
+      Debug: Strand/Oura/OuraConfig.xcconfig
+      Release: Strand/Oura/OuraConfig.xcconfig
+    info:
+      path: StrandiOS/Resources/Info.plist
+      properties:
+        CFBundleName: NOOP
+        CFBundleDisplayName: NOOP
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        LSApplicationCategoryType: public.app-category.healthcare-fitness
+        UILaunchScreen: {}
+        # Alternate app icons (v3 "Titanium & Gold"). The primary icon stays the asset-catalog
+        # AppIcon (machined titanium); the alternate "AppIcon-Navy" (blued titanium) is declared
+        # here so UIApplication.setAlternateIconName("AppIcon-Navy") can switch to it at runtime.
+        # CFBundleIconFiles is intentionally empty — the artwork lives in the asset catalog, shipped
+        # via ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS, so no loose PNGs are listed here.
+        CFBundleIcons:
+          CFBundleAlternateIcons:
+            AppIcon-Navy:
+              CFBundleIconFiles: []
+              UIPrerenderedIcon: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # Headless sync agent: staying alive as a bluetooth-central lets the app receive strap
+        # offloads and the periodic backfill while backgrounded, and HealthKit's own observer +
+        # background-delivery keeps the iOS side of the pipe fed without any iOS background mode.
+        UIBackgroundModes:
+          - bluetooth-central
+        NSBluetoothAlwaysUsageDescription: "NOOP connects directly to your WHOOP strap over Bluetooth to read heart rate, R-R intervals, battery, and sensor data locally on your iPhone. Nothing leaves your device."
+        NSHealthShareUsageDescription: "NOOP reads your own Apple Health data on-device to back up and sync what your strap computed. Nothing leaves your device."
+        NSHealthUpdateUsageDescription: "NOOP writes the metrics it computes from your strap back into Apple Health, on-device and only when you allow it."
+        # #187: kept for parity with the macOS target even though this build carries no Coach UI —
+        # the opt-in AI Coach's "Custom (OpenAI-compatible)" provider can point at a LOCAL LLM on
+        # the LAN. ATS blocks cleartext by default; NSAllowsLocalNetworking exempts loopback/.local/
+        # private-LAN hosts ONLY. Harmless to keep; remove with the Coach if it never returns.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        # Oura BYO-app OAuth credentials (values come from configFiles above); read at runtime via
+        # OuraCredentials.fromBundle. Absent/blank values cleanly disable the Connect-Oura lane.
+        OURA_CLIENT_ID: $(OURA_CLIENT_ID)
+        OURA_CLIENT_SECRET: $(OURA_CLIENT_SECRET)
+        OURA_REDIRECT_URI: $(OURA_REDIRECT_URI)
+        # Registers the noop:// URL scheme so ASWebAuthenticationSession's OAuth redirect
+        # (noop://oura/callback) reaches OuraOAuthProvider instead of bouncing off the OS.
+        CFBundleURLTypes:
+          - CFBundleURLSchemes: [noop]
+    entitlements:
+      path: StrandiOS/Resources/NOOP.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+        com.apple.developer.healthkit.access: []
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).noop
+        PRODUCT_NAME: "NOOP Staging"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Ship every *.appiconset (not just the primary AppIcon) so the alternate "AppIcon-Navy"
+        # set is compiled into the bundle and is available to UIApplication.setAlternateIconName.
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_EMIT_LOC_STRINGS: YES
+    dependencies:
+      - package: WhoopProtocol
+      - package: WhoopStore
+      - package: StrandAnalytics
+      - package: StrandImport
+      - package: StrandDesign
+      - package: ZIPFoundation
+      # Headless build: the WidgetKit extension, Live Activity and the embedded watchOS app are all
+      # stripped from this target (their targets below are removed). MarkdownUI is only imported by
+      # the stripped Coach screens, so it leaves the iOS dependency list too.
+
+# Explicit schemes so `xcodebuild -scheme Strand …` builds + tests the macOS app (with StrandTests
+# wired in) and `-scheme NOOPiOS …` builds the iOS app. Names match the app-build CI matrix.
+schemes:
+  Strand:
+    build:
+      targets:
+        Strand: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - StrandTests
+  NOOPiOS:
+    build:
+      targets:
+        NOOPiOS: all
+    run:
+      config: Debug
