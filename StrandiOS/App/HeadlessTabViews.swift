@@ -485,9 +485,7 @@ struct SettingsTab: View {
         } header: {
             Text("Alarms")
         } footer: {
-            Text(behavior.smartAlarmEnabled
-                 ? "Arms the strap itself, so it buzzes at your wake time even if your phone is asleep or NOOP is closed. Sends the exact alarm command the official app sends, confirmed buzzing on a real WHOOP 4.0 (#535). We also schedule a backup notification at the same time, but a sideloaded build can't sound a guaranteed wake, so keep your phone's Clock alarm for anything you truly can't miss."
-                 : "Arm the strap to buzz at a wake time, powered by the strap's own firmware — it fires even with NOOP closed.")
+            Text("Arm the strap to buzz at a wake time, powered by the strap's own firmware — it fires even with NOOP closed.")
         }
         .onChange(of: behavior.smartAlarmEnabled) { _ in model.applySmartAlarm() }
         .onChange(of: behavior.smartAlarmMinutes) { _ in model.applySmartAlarm() }
