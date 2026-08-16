@@ -35,7 +35,9 @@ Strand/
 │   ├── System/                 # MacActions (lock screen, run Shortcut), ProjectInfo
 │   └── Resources/              # Info.plist, Strand.entitlements, Assets.xcassets (AppIcon)
 ├── StrandTests/                # macOS app unit tests
-├── StrandiOS/                  # iOS app shell — a headless HealthKit sync agent (see docs/IOS.md)
+├── StrandiOS/                  # iOS SwiftUI app shell (product name: NOOPiOS)
+├── StrandiOSShared/            # shared iOS-only app code (BLE/scene wiring)
+├── StrandiOSWidgets/           # iOS WidgetKit + Live Activity extension
 ├── Packages/
 │   ├── WhoopProtocol/          # BLE frame parsing, CRC, command/event/packet decode
 │   ├── WhoopStore/             # GRDB/SQLite persistence (migrations, streams, caches)
@@ -223,12 +225,10 @@ The iOS app is **newer and less battle-tested** than macOS and Android: live BLE
 isn't yet fully validated. It shares the same analytics packages, so once data is in, results match
 macOS.
 
-The `NOOPiOS` app target already exists in `project.yml` — you don't need to add it. All five
-packages target `.iOS(.v16)`, so the protocol, storage, analytics, import, and design cores compile
-for iOS unmodified. The iOS shell lives in `StrandiOS/`: it is a **headless HealthKit sync agent**
-that pairs a band, syncs in the background, and writes computed metrics to Apple Health — the
-analytics UI, widgets, Live Activity, watch app, and App Group are stripped (see
-[`IOS.md`](IOS.md)).
+The `NOOPiOS` app target (plus the `NOOPiOSWidgets` WidgetKit / Live Activity extension) already
+exists in `project.yml` — you don't need to add it. All five packages target `.iOS(.v16)`, so the
+protocol, storage, analytics, import, and design cores compile for iOS unmodified; the iOS app
+shell lives in `StrandiOS/` with shared iOS code in `StrandiOSShared/`.
 
 ### Build & run
 
@@ -252,7 +252,7 @@ open Strand.xcodeproj
 
 Notes:
 
-- The `NOOPiOS` target deploys to **iOS 17.0**. (The shared packages still
+- The `NOOPiOS` and `NOOPiOSWidgets` targets deploy to **iOS 17.0**. (The shared packages still
   declare a floor of iOS 16 — `.iOS(.v16)` — but the app targets require iOS 17.)
 - Running on a physical iPhone needs a signing identity selected in Xcode (a free personal Apple ID
   works for on-device builds). Set `DEVELOPMENT_TEAM` in `Config/BundleIdSecrets.xcconfig` (see
@@ -262,9 +262,8 @@ Notes:
 - The iOS app reuses `BLEManager` (CoreBluetooth is identical API on iOS) and the shared analytics,
   store, import, and design packages. `StrandDesign` already bridges `NSColor`/`UIColor` behind
   `#if canImport(AppKit) / #elseif canImport(UIKit)`, so the palette, fonts, and components carry
-  over. The headless shell has no macOS-only surfaces (menu-bar HR extra, screen-lock / Shortcut
-  strap actions) and no iOS widgets to replace them — it only exposes pairing, sync status, and
-  settings (see [`IOS.md`](IOS.md)).
+  over. macOS-only surfaces (the menu-bar HR extra, screen-lock / Shortcut strap actions) have no
+  iOS equivalent and are `#if os(macOS)`-gated; iOS uses a widget / Live Activity instead.
 
 ---
 

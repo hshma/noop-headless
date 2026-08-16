@@ -39,7 +39,7 @@ build-from-source target** folded into the same repo.
 | Import | `Packages/StrandImport` | WHOOP CSV + Apple Health importers. |
 | Design system | `Packages/StrandDesign` | SwiftUI palette / components / charts. |
 | macOS + shared app | `Strand/` (scheme **Strand**, product `NOOP`, macOS 13+) | `BLE/` (CoreBluetooth), `Collect/`, `Data/` (Repository), `Screens/`, `App/` (`RootView`/`ContentView` = sidebar shell). Shared with iOS where a file isn't macOS-only. |
-| iOS-only app | `StrandiOS/` (scheme **NOOPiOS**, iOS 17+) | `StrandiOSApp` (@main), `RootTabView` + `HeadlessTabViews` (Sync / Devices / Settings). The iOS shell is a **headless HealthKit sync agent**: it pairs a band (`AddDeviceWizard`), syncs in the background, and writes computed metrics to Apple Health; the analytics UI, widgets, Live Activity, watch app, and Shortcut/quick-action surfaces are stripped (see [docs/IOS.md](docs/IOS.md)). |
+| iOS-only app | `StrandiOS/` (scheme **NOOPiOS**, iOS 17+), `StrandiOSShared/`, `StrandiOSWidgets/`, `NOOPWatch*` | `StrandiOSApp` (@main), `RootTabView` (the iOS tab shell — no macOS analogue), iOS widgets, watch app. |
 | Android app | `android/` (Kotlin, Compose, Room; flavors `Full`/`Demo`) | `com.noop.{ble,collect,data,ingest,analytics,protocol,ui,widget,…}` — mirrors the Swift layering with its own reimplementations. |
 
 `project.yml` is the **XcodeGen source of truth**; `Strand.xcodeproj/` is generated — never hand-edit
@@ -114,8 +114,8 @@ xcodegen generate && xcodebuild -project Strand.xcodeproj -scheme Strand \
 | `fork-testing-build.yml` / `fork-release.yml` | Staging / release builds (apk + mac + ios) | — | on dispatch |
 
 **The trap:** `swift-packages` does **NOT** compile the app targets. So if you touch **app-target
-Swift** — anything under `Strand/` or `StrandiOS/` (Views, `AppModel`, `BLEManager`, `Repository`,
-`AddDeviceWizard`, `HealthKitBridge`, …) — **no default CI validates
+Swift** — anything under `Strand/`, `StrandiOS/`, `StrandiOSShared/`, `StrandiOSWidgets/` (Views,
+`AppModel`, `BLEManager`, `Repository`, `RootTabView`, widget publish, …) — **no default CI validates
 it**, because `app-build.yml` is disabled. A compile error there (e.g. `'self' used before all stored
 properties are initialized`) will pass every green check and still be broken. If you change app-target
 Swift, you MUST build the app yourself: `xcodebuild … build` locally, or run `app-build.yml` on demand.
@@ -157,14 +157,9 @@ Swift, you MUST build the app yourself: `xcodebuild … build` locally, or run `
 
 ## iOS / Android specifics worth knowing
 
-- **iOS is `NOOPiOS`**, not `Strand`. It is a **headless HealthKit sync agent**, not the analytics UI:
-  `ContentView`/`RootView`/`Screens`/`Liquid` (macOS analytics UI) are excluded from iOS; the shell is
-  `RootTabView` (Sync / Devices / Settings) + `HealthKitBridge`, and pairing is re-included via
-  `Strand/Screens/AddDeviceWizard.swift` (a standalone shared source). Widgets, Live Activity, the watch
-  app, App Intents, quick actions, and the App Group are stripped. A file shared with macOS
-  (`Repository`, analytics, BLE) must keep compiling for **both** — check the `Strand` (macOS) build too
-  when you edit shared files, and prefer adding small shared types to `Strand/Data` / `Strand/System`
-  rather than into the macOS-only `Strand/Screens`.
+- **iOS is `NOOPiOS`**, not `Strand`. `ContentView`/`RootView` (the macOS sidebar) are excluded from
+  iOS; the iOS shell is `RootTabView`. A file shared with macOS (`TodayView`, `Repository`, analytics)
+  must keep compiling for **both** — check the `Strand` (macOS) build too when you edit shared files.
 - **Android** is Compose + Room, flavors `Full` (real) and `Demo`. Profile/prefs live in
   SharedPreferences; the DB is Room. UI state uses a `mutate {}` recomposition-counter idiom in places.
 - iOS/macOS deployment targets: macOS 13.0, iOS 17.0 (see `project.yml`).

@@ -61,11 +61,6 @@ struct ProfileAvatarView: View {
     }
 }
 
-// MARK: - Avatar downscaling
-//
-// `AvatarImage.downscaledJPEG` lives in System/AvatarImage.swift now (shared with BackgroundImageStore),
-// so the headless iOS build can exclude this screen without losing the resize helper.
-
 #if DEBUG
 #Preview("ProfileAvatar") {
     VStack(spacing: 24) {

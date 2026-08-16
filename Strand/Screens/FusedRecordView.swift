@@ -23,8 +23,6 @@ import StrandAnalytics
 // a number is accurate / correct / clinical, never flag a value as concerning. "Everything stays on
 // this device."
 
-// MARK: - Presentation model (the read-model this screen consumes)
-
 // MARK: - Screen
 
 struct FusedRecordView: View {

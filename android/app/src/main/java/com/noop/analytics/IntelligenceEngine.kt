@@ -1,7 +1,9 @@
 package com.noop.analytics
 
+import java.util.Locale
 import com.noop.data.DailyMetric
 import com.noop.data.MetricSeriesRow
+import com.noop.data.OuraRespScale
 import com.noop.data.ScoreInputProvenanceRow
 import com.noop.data.SleepSession
 import com.noop.data.WhoopRepository
@@ -230,10 +232,13 @@ object IntelligenceEngine {
         // The Context-aware caller reads NoopPrefs.spo2CandidateDisplay(context) and passes it down.
         spo2CandidateDisplay: Boolean = false,
     ): List<Computed> = withContext(Dispatchers.Default) {
+        // #1005: time the whole pass so a re-score STORM is visible in the strap log (the trigger lines
+        // record WHY each pass runs; this records how many nights and how long — the CPU cost per run).
+        val reScoreStart = System.nanoTime()
         // Serialise the whole pass so overlapping callers never run two rescores in parallel (see
         // [analyzeGate]). The heavy scoring already ran off the caller's thread via withContext above; the
         // lock is held only for this engine's own passes, never across an unrelated suspension.
-        analyzeGate.withLock {
+        val scored = analyzeGate.withLock {
             val (out, healed) = analyzeRecentOnCpu(repo, profile, maxDays, importedDeviceId, maxHROverride,
                 nowSeconds, ownerSource, manualStepCoefficient, persistStepsCalibration, baselineEpoch,
                 recoveryEpoch, diag, useExperimentalSleepV2, useMotionAwareWake, sleepTraceSink, recoveryTraceSink,
@@ -249,6 +254,8 @@ object IntelligenceEngine {
                 recoveryEpoch, diag, useExperimentalSleepV2, useMotionAwareWake, sleepTraceSink, recoveryTraceSink,
                 stepsTraceSink, universalSink, workoutsTraceSink, hrvTraceSink, deepHrvWindow, spo2CandidateDisplay).first
         }
+        diag("re-score: done — scored ${scored.size} night(s) in ${(System.nanoTime() - reScoreStart) / 1_000_000} ms (#1005)")
+        scored
     }
 
     /** History span for the one-shot Effort rescore , large enough to cover any real wear history,
@@ -405,6 +412,9 @@ object IntelligenceEngine {
         val scoredNights = ArrayList<DayResult>()
         // #103: SpO₂ candidate @82 nightly mean per day, carried from pass 1 for metricSeries persistence.
         val spo2CandidateByDay = LinkedHashMap<String, Int>()
+        // #1118: per-day HRV over-count flag, carried for metricSeries persistence. Absent for a night with
+        // no in-sleep R-R (no HRV to caveat); otherwise true/false, so a re-score always overwrites the row.
+        val hrvOverCountByDay = LinkedHashMap<String, Boolean>()
         // #1169: primary-session mean RHR shadow metric per day, carried from pass 1 for persistence.
         val primarySessionRHRByDay = LinkedHashMap<String, Double>()
         // #1169: its coverage inputs (valid-sample count + primary-session duration), same lifetime as the mean.
@@ -436,10 +446,24 @@ object IntelligenceEngine {
         // null under HABITUAL_MIN_DAYS of history → cold-start: every analyzeDay/sleepEditedDaily call
         // below stays on the overnight-band bonus. The same value threads into both seams so analytics and
         // the Sleep tab resolve to the identical block. Mirrors Swift. (#547)
-        val habitualMidsleepSec = computeHabitualMidsleep(
+        val (habitualMidsleepSec, nightlyHours) = computeHabitualSleep(
             repo, importedDeviceId, computedId,
             nowLocalMidnight - maxDays * SECONDS_PER_DAY - 30 * 3_600L, nowSeconds, tzOffsetSeconds,
         )
+        // Wave 0 (SL1/T1): personal sleep REGULARITY + population-anchored NEED, computed ONCE from the
+        // trailing per-night durations and threaded to every analyzeDay below (mirrors the midsleep
+        // learner just above — one personal trait per run, applied to the whole re-scored history so
+        // Rest stops running on a flat neutral-0.5 consistency and a fixed 8 h need). Recent 28-night
+        // window for regularity (a recent-behaviour signal); full history for the need's upper-quartile
+        // "unrestricted nights" estimate. Both degrade honestly on thin history (consistency → null →
+        // neutral term; need → population default), so cold-start is unchanged. Mirrors Swift.
+        val sleepConsistency = VitalityEngine.sleepConsistency(nightlyHours.takeLast(28))
+        // Two spelling differences from Swift, neither of which changes a number: Swift's
+        // `AnalyticsEngine.Rest` is Kotlin's top-level `RestScorer` object, and Kotlin's
+        // `UserProfile.age` is a Double where Swift's `ProfileStore.age` is already floored whole
+        // years — `toInt()` truncates to the same integer, and the need floor only branches on
+        // `<= 0` / `< 18`, so the two platforms land on the identical floor.
+        val sleepNeedHours = RestScorer.personalizedNeedHours(nightlyHours, profile.age.toInt())
 
         // #970 read efficiency, skin-temp leg: [RegistryDayOwnerSource.skinTempFamily] resolves the family
         // via registry.all() — a Room query — and the loop below wants it once per DAY, so a 21-day scan
@@ -462,15 +486,12 @@ object IntelligenceEngine {
             val day = AnalyticsEngine.dayString(dayStart, tzOffsetSeconds)
             // Read a generous window around the night that ends on `day`; the stager finds the span.
             val from = dayStart - 30 * 3_600L
-            // Sleep read-window END. For a PAST day the night may end any time before the NEXT local
-            // midnight (late sleepers / weekend lie-ins / shift workers wake well after noon), so a
-            // hard `dayStart + 18h` (6 PM) bound TRUNCATED the read at exactly 18:00 , and a real wake
-            // past it was reported as a flat 18:00 wake (#500). Read a PAST day through to the next
-            // local midnight so the stager sees the whole night; TODAY keeps the 18:00 cap (the DAO
-            // clamps to now anyway, and an in-progress nap shouldn't be read as a finished night).
-            // Matches the Swift window.
-            val nextMidnight = dayStart + SECONDS_PER_DAY
-            val to = if (dayStart < nowLocalMidnight) nextMidnight else dayStart + 18 * 3_600L
+            // Sleep read-window END — see `sleepReadWindowEnd`. A PAST day reads through to the next
+            // local midnight so the stager sees the whole night; TODAY is capped at `now` (never read
+            // the future), NOT a fixed `dayStart + 18h` — that cap reported a flat 18:00 wake for a
+            // day-sleeper (still inside today when they wake) until local midnight flipped the day to
+            // past and it silently re-scored (#500 follow-up). Byte-twin of the Swift window.
+            val to = sleepReadWindowEnd(dayStart, nowLocalMidnight, nowSeconds)
 
             // I2: pick the single device that OWNS this day, and read ITS streams below. With one device
             // this resolves to [importedDeviceId] (active strap, has data → priority 0), so nothing
@@ -490,7 +511,13 @@ object IntelligenceEngine {
                 continue
             }
             val rr = repo.rrIntervals(owner, from, to, STREAM_LIMIT)
-            val resp = repo.respSamples(owner, from, to, STREAM_LIMIT)
+            // `forScoring` drops an Oura ring's respiration rows: those are the ring's OWN per-window
+            // RATE (0x6A, milli-bpm, ~1 row per 5 min), stored as instrumentation, while the stager reads
+            // this stream as a ~1 Hz raw ADC waveform. Refusing by provenance keeps the instrumentation
+            // out of every scored path by construction rather than by cadence luck. A WHOOP owner is
+            // unaffected, and this day scores exactly as it did before those rows existed — including its
+            // `respRateBpm`, which nothing here derives from a ring row. Mirrors Swift.
+            val resp = OuraRespScale.forScoring(repo.respSamples(owner, from, to, STREAM_LIMIT), owner)
             val grav = repo.gravitySamples(owner, from, to, STREAM_LIMIT)
             val steps = repo.stepSamples(owner, from, to, STREAM_LIMIT)
             val skin = repo.skinTempSamples(owner, from, to, STREAM_LIMIT)
@@ -546,14 +573,21 @@ object IntelligenceEngine {
             val dayEnd = dayMidnight + SECONDS_PER_DAY - 1
             // Same [owner] as the night window above (I2): the additive day totals must come from the one
             // device that owns the day, never a mix.
-            val dayHr = repo.hrSamples(owner, dayMidnight, dayEnd, STREAM_LIMIT)
-            val daySteps = repo.stepSamples(owner, dayMidnight, dayEnd, STREAM_LIMIT)
-            // Full calendar-day gravity for WORKOUT detection. The night window above ends at
-            // dayStart+12h (≈ noon), so an afternoon/evening workout sits outside it and was only
-            // detected once a later pass re-read it through the next night window , a ~day lag. This
-            // [localMidnight, +24h) read (today: clamped to now by the DAO) lets the detector see the
-            // whole day, so a 5 pm run shows up the same day.
-            val dayGrav = repo.gravitySamples(owner, dayMidnight, dayEnd, STREAM_LIMIT)
+            // #997: for a PAST day the [from, to] night read above already spans this calendar day (to =
+            // nextMidnight ≥ dayEnd), so derive the day streams by filtering the in-memory night lists
+            // instead of re-reading them from the store (~60 redundant reads/pass, incl. the big HR ones).
+            // TODAY (dayEnd past the 18 h cap) and a limit-truncated night read DECLINE (null) → direct
+            // read, so the shortcut only ever skips work, never changes data. Twin of Swift's #997.
+            val dayHr = AnalyticsEngine.daySliceFromNight(hr, from, to, dayMidnight, dayEnd) { it.ts.toLong() }
+                ?: repo.hrSamples(owner, dayMidnight, dayEnd, STREAM_LIMIT)
+            val daySteps = AnalyticsEngine.daySliceFromNight(steps, from, to, dayMidnight, dayEnd) { it.ts }
+                ?: repo.stepSamples(owner, dayMidnight, dayEnd, STREAM_LIMIT)
+            // Full calendar-day gravity for WORKOUT detection. For a PAST day the night window runs to the
+            // next local midnight so the afternoon/evening is already in `grav`; only TODAY (18 h cap) reads
+            // directly, which the slice's `dayHi > nightHi` guard handles — a 5 pm run still shows up the
+            // same day.
+            val dayGrav = AnalyticsEngine.daySliceFromNight(grav, from, to, dayMidnight, dayEnd) { it.ts }
+                ?: repo.gravitySamples(owner, dayMidnight, dayEnd, STREAM_LIMIT)
 
             // CONSUME (#531 / #175): the strap's OWN band sleep_state for the night window as (ts, state)
             // samples, so the H7 morning-stillness guard can confirm a borderline re-onset against the strap's
@@ -602,6 +636,8 @@ object IntelligenceEngine {
                 maxHROverride = maxHROverride,
                 tzOffsetSeconds = tzOffsetSeconds,
                 wristOff = wristOff,
+                sleepNeedHours = sleepNeedHours,
+                sleepConsistency = sleepConsistency,
                 habitualMidsleepSec = habitualMidsleepSec,
                 bandSleepState = bandSleepState,
                 // 7.0.0: thread the V2 toggle into the NORMAL staging path so it affects detected nights,
@@ -687,12 +723,37 @@ object IntelligenceEngine {
                 // #1008: on an OVER-COUNT night only, dump a raw-row sample around the densest second so the
                 // over-count's MECHANISM is readable from the always-on log (near-equal copies vs distinct
                 // trains vs a tagged channel) — clean nights stay quiet. srcChannel rides from the read model.
+                // #1118: flag this night's HRV as over-counted (same verdict the diag logs) so the HRV
+                // card can mark the reading unverified until the two-channel de-dup lands.
+                hrvOverCountByDay[res.daily.day] =
+                    (verdict == HrvAnalyzer.RrCoverageVerdict.CROSS_SECOND_OVER_COUNT ||
+                        verdict == HrvAnalyzer.RrCoverageVerdict.SAME_SECOND_OVER_COUNT)
                 if (verdict == HrvAnalyzer.RrCoverageVerdict.CROSS_SECOND_OVER_COUNT ||
                     verdict == HrvAnalyzer.RrCoverageVerdict.SAME_SECOND_OVER_COUNT) {
                     val sample = HrvAnalyzer.densestSecondWindowSample(
                         ts, sleepRr, sleepRrRows.map { it.srcChannel },
                     )
                     if (sample.isNotEmpty()) diag("hrv rrsample day=${res.daily.day} $sample")
+                    // #1331/#1008/#1118 SHADOW: log the DEDUPED stream's HRV + coverage + beat-accuracy
+                    // beside the raw so the candidate de-dup can be validated vs WHOOP + @artemc's Polar
+                    // before it becomes the read path. Instrumentation only — shipped HRV/resp unchanged.
+                    // If de-dup works: coverage→~1.0, beatAccurate high (would pass #1127's RSA gate →
+                    // resp returns = the #1331 fix), rmssd/sdnn physiological. Twin of the Swift line.
+                    // Two candidates so validation isn't confounded: EXACT-dup collapse (rrTolMs 0 — same
+                    // ts AND value, no real-beat loss) is the safe floor; the ~40 ms collapse is the
+                    // aggressive UPPER BOUND (catches the two-channel twins but can over-merge two real
+                    // neighbours within 40 ms). Log both so we can see where the real de-dup sits. Twin.
+                    val ex = HrvAnalyzer.collapseOverCount(ts, sleepRr, 0.0)
+                    val dd = HrvAnalyzer.collapseOverCount(ts, sleepRr)
+                    val hDd = HrvAnalyzer.analyzeRaw(dd.second)
+                    val covEx = HrvAnalyzer.rrCoverage(ex.first, ex.second)
+                    val covDd = HrvAnalyzer.rrCoverage(dd.first, dd.second)
+                    val accDd = HrvAnalyzer.beatAccurateFraction(dd.first, dd.second)
+                    diag("hrv dedup day=${res.daily.day} exactN=${ex.second.size}/${sleepRr.size} " +
+                        "covExact=${String.format(java.util.Locale.US, "%.2f", covEx)} | ch40N=${dd.second.size} " +
+                        "cov40=${String.format(java.util.Locale.US, "%.2f", covDd)} " +
+                        "beatAcc40=${String.format(java.util.Locale.US, "%.2f", accDd)} " +
+                        "rmssd40=${ms(hDd.rmssd)}ms sdnn40=${ms(hDd.sdnn)}ms meanNN40=${ms(hDd.meanNN)}ms")
                 }
             } else if (res.sleepSessions.isEmpty()) {
                 // #1244: no in-sleep R-R AND no detected session (past the >=200-HR gate) = the "HR tracked,
@@ -735,6 +796,10 @@ object IntelligenceEngine {
             nightlyRhrByDay[day] = res.daily.restingHr?.toDouble()
             nightlySkinByDay[day] = res.nightlySkinTempC
             nightlyRespByDay[day] = res.daily.respRateBpm
+            // #1331 respiratory diagnostic: log each night's breaths/min (or "nil") so a "respiratory not
+            // showing" report is explainable from the strap log — a run of nil nights localises when it
+            // stopped. Logging only; no scoring change. The Swift diag twin lands with the iOS carry (#1331 follow-up).
+            diag(respRateLogLine(day, res.daily.respRateBpm))
             // ── RHR floor-vs-mean diagnostic (#691) ────────────────────────────────────────────────
             // Make the recurring "NOOP's resting HR reads LOWER than my sleeping-HR app" reports
             // explainable from the strap log instead of a guess. The two numbers measure different
@@ -943,6 +1008,12 @@ object IntelligenceEngine {
             // is ON. Written under the "-noop" computed device ID, never to `spo2Pct`.
             spo2CandidateByDay[daily.day]?.let { cand ->
                 restRows.add(MetricSeriesRow(deviceId = computedId, day = daily.day, key = "spo2_candidate", value = cand.toDouble()))
+            }
+            // #1118: persist the HRV over-count flag (1/0) so the HRV card can mark an over-counted 4.0
+            // night's reading "unverified" until the two-channel de-dup lands. 0 written on a clean night
+            // (not just absent) so a night that flips clean on re-score clears its prior flag.
+            hrvOverCountByDay[daily.day]?.let { oc ->
+                restRows.add(MetricSeriesRow(deviceId = computedId, day = daily.day, key = "hrv_rr_overcount", value = if (oc) 1.0 else 0.0))
             }
             // #1169 shadow metric: the primary-session mean RHR, stored beside the shipped floor
             // (daily.restingHr) under the "-noop" computed ID. Instrumentation only — never shown, never
@@ -1398,17 +1469,34 @@ object IntelligenceEngine {
         // witness) only matches the computedId rows; the others fall back to longest-wins, the read-side
         // dedup's own default. Sorted for a deterministic order. Mirrors the Swift analyzeRecent heal.
         val healDeviceIds = healDeviceIds(computedId, candidatePriorities.map { it.first })
+        // Compact shape of a row for the #1284 heal log — the two measures that adjudicate WHICH copy is
+        // fuller (stage-segment count + decoded JSON length), in the SAME format as the dup-gen diagnostic
+        // (dupGenShape) so the two lines parse identically. Window + shape counts only, never stage content
+        // or vitals; the strap log stays local and is shared only when the user exports it (as dup-gen does).
+        fun sleepShape(s: SleepSession): String {
+            val json = s.stagesJSON ?: ""
+            val segs = json.split("\"stage\"").size - 1
+            return "[${s.startTs} -> ${s.endTs}] min=${(s.endTs - s.effectiveStartTs) / 60} segs=$segs json=${json.length}"
+        }
         val healDropped = ArrayList<SleepSession>()
         for (healId in healDeviceIds) {
             val storedSessions = repo.sleepSessions(healId, windowStart, nowSeconds, 4000)
             val healable = storedSessions.filter {
                 AnalyticsEngine.dayString(it.endTs, tzOffsetSeconds) in oldestDay..newestDay
             }
-            val dropped = SleepSessionDedup.dedupe(healable, freshStarts = keptStarts).dropped
+            val sweep = SleepSessionDedup.dedupe(healable, freshStarts = keptStarts)
             // Row-only delete: the user-facing deleteSleepSession writes a #33 dismissal tombstone, which
             // would overlap the SURVIVING night's window and permanently suppress its re-detection.
-            for (stale in dropped) repo.deleteSleepSessionRowOnly(stale)
-            healDropped.addAll(dropped)
+            for (stale in sweep.dropped) {
+                repo.deleteSleepSessionRowOnly(stale)
+                // #1284: log which copy was dropped and which survived, so the corpus can confirm the heal
+                // keeps the fuller / end-correct row (the survivor the collapse resolved this stale into).
+                val survivor = sweep.kept.firstOrNull { SleepSessionDedup.isDuplicate(it, stale) }
+                if (survivor != null) {
+                    diag("Dedup(#1284): dropped ${sleepShape(stale)} kept ${sleepShape(survivor)} - heal")
+                }
+            }
+            healDropped.addAll(sweep.dropped)
         }
         // #1284: log the sweep ALWAYS, even at zero removals — a heal that collapsed rows was previously
         // silent (the line below only fired on a non-empty drop), so from the strap log alone it was
@@ -1624,7 +1712,7 @@ object IntelligenceEngine {
      * learned, dayKey is the LOCAL calendar day of the midpoint , and defers to
      * [SleepStageTotals.habitualMidsleepSec], which keeps the longest block per day (naps drop out). The
      * imported + computed sets can overlap; both are unioned and the learner de-dupes per day by length.
-     * Mirrors Swift `IntelligenceEngine.computeHabitualMidsleep`. (#547)
+     * Mirrors Swift `IntelligenceEngine.computeHabitualSleep`. (#547)
      */
     /**
      * CONSUME (#531 / H8): the prior pass's persisted v18 BAND sleep_state for sessions overlapping
@@ -1659,14 +1747,22 @@ object IntelligenceEngine {
         return samples
     }
 
-    private suspend fun computeHabitualMidsleep(
+    /**
+     * Habitual midsleep (local seconds) AND the trailing per-night sleep DURATIONS (hours,
+     * chronological) from the stored sessions over the window — the longest block per LOCAL day, so
+     * naps drop out. One read serves both the main-night midsleep learner (#547) and the personal
+     * sleep-need + regularity that thread into `analyzeDay` (Wave 0 · SL1/T1). The midsleep result is
+     * byte-identical to before; the nightly-hours output is the extension. Mirrors Swift
+     * `IntelligenceEngine.computeHabitualSleep`.
+     */
+    private suspend fun computeHabitualSleep(
         repo: WhoopRepository,
         importedId: String,
         computedId: String,
         windowStart: Long,
         windowEnd: Long,
         offsetSec: Long,
-    ): Long? {
+    ): Pair<Long?, List<Double>> {
         val imported = repo.sleepSessions(importedId, windowStart, windowEnd, 4000)
         val computed = repo.sleepSessions(computedId, windowStart, windowEnd, 4000)
         // #899: collapse overlapping timebase-shifted duplicates BEFORE the learner sees the history.
@@ -1676,6 +1772,14 @@ object IntelligenceEngine {
         // covers an imported night and its computed twin (the longest capture wins, exactly what the
         // per-day length rule chose anyway). Mirrors Swift.
         val merged = SleepSessionDedup.dedupe(imported + computed).kept
+        // Longest block per LOCAL day (naps drop out), chosen by in-bed SPAN — reused for BOTH the
+        // midsleep learner and the per-night durations (Wave 0 · SL1/T1), so the two can never read a
+        // different history. For the DURATIONS we keep TST (span × efficiency), NOT the in-bed span:
+        // the need/regularity estimate must be in the same asleep-time units as the `tstSeconds` Rest
+        // scores against, or need reads systematically high (an in-bed span over-counts ~0.85 h vs
+        // TST). Efficiency is 0..1 (post the v26 unit-heal); a rare null main night falls back to a
+        // typical 0.9. Byte-identical to the Swift twin, same operation order.
+        val longestByDay = HashMap<String, Pair<Long, Double>>()   // dayKey -> (span, tstHours)
         val blocks = merged.mapNotNull { s ->
             val start = s.effectiveStartTs
             val end = s.endTs
@@ -1683,10 +1787,19 @@ object IntelligenceEngine {
                 null
             } else {
                 val mid = start + (end - start) / 2
-                SleepStageTotals.HistoryBlock(start, end, AnalyticsEngine.dayString(mid, offsetSec))
+                val dayKey = AnalyticsEngine.dayString(mid, offsetSec)
+                val span = end - start
+                if (span > (longestByDay[dayKey]?.first ?: 0L)) {
+                    val eff = s.efficiency?.takeIf { it > 0.0 && it <= 1.0 } ?: 0.9
+                    longestByDay[dayKey] = span to (span.toDouble() / 3600.0 * eff)
+                }
+                SleepStageTotals.HistoryBlock(start, end, dayKey)
             }
         }
-        return SleepStageTotals.habitualMidsleepSec(blocks, offsetSec)
+        val midsleep = SleepStageTotals.habitualMidsleepSec(blocks, offsetSec)
+        // Chronological (day-key string sort == date order) so a recent-window suffix is well-defined.
+        val nightlyHours = longestByDay.keys.sorted().mapNotNull { longestByDay[it]?.second }
+        return midsleep to nightlyHours
     }
 
     /**
@@ -1915,6 +2028,20 @@ object IntelligenceEngine {
         ts - Math.floorMod(ts + offsetSec, SECONDS_PER_DAY)
 
     /**
+     * The END of the sleep-read window for the night that finishes on [dayStart]'s day. A PAST day reads
+     * through to the next local midnight (late/shift sleepers wake well after noon); TODAY is capped at
+     * [now] — never read the future — NOT a fixed `dayStart + 18h`, which reported a flat 18:00 wake for a
+     * day-sleeper (asleep ~12:00, awake ~20:00, still inside today) until local midnight flipped the day
+     * to past and it silently re-scored to the real time (#500 follow-up). `minOf(nextMidnight, now)`
+     * keeps the window inside the day AND never past the present. Byte-twin of the Swift
+     * `IntelligenceEngine.sleepReadWindowEnd`.
+     */
+    internal fun sleepReadWindowEnd(dayStart: Long, nowLocalMidnight: Long, now: Long): Long {
+        val nextMidnight = dayStart + SECONDS_PER_DAY
+        return if (dayStart < nowLocalMidnight) nextMidnight else minOf(nextMidnight, now)
+    }
+
+    /**
      * The per-day diagnostic source token from the imported day-key sets. A WHOOP export covering [day]
      * WINS the dashboard merge over our computed row (imports win field-by-field , mergeDaily), so it
      * takes precedence; Apple Health is next; otherwise the day is purely computed. WHOOP-over-Apple
@@ -1985,6 +2112,11 @@ object IntelligenceEngine {
         return "dayOwner day=$day readId=$readId writeActiveId=$writeActiveId " +
             "hrRows=$hrRows provenance=$provenance"
     }
+
+    /** #1331 diagnostic line: the night's computed respiratory rate (breaths/min) or "nil". Format kept
+     *  simple so the planned Swift twin (iOS #1331 follow-up) can match it byte-for-byte. */
+    internal fun respRateLogLine(day: String, respRateBpm: Double?): String =
+        "resp day=$day rpm=${respRateBpm?.let { String.format(Locale.US, "%.1f", it) } ?: "nil"}"
 
     /**
      * The per-day RHR floor-vs-mean diagnostic line (#691). NOOP's [floor] is the WHOOP-style resting

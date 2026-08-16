@@ -11,11 +11,6 @@ import StrandDesign
 //
 // See docs/superpowers/specs/2026-06-19-v5-haptic-biofeedback-design.md (L3 / UX → "Auto-nudge (passive)").
 
-// The card type and the observable surface live in different files: `StressNudgeCenter` (the
-// observable) moved to Strand/System/ so the shared/core lane — including the headless iOS build that
-// excludes Screens/ — can own an instance and drive it from the Wave 3 hook without dragging in the
-// card UI. See StressNudgeCenter.swift.
-
 /// The dismissible Stress check-in card. Self-contained — pass the `StressNudgeCenter` and a
 /// `onBreatheNow` closure (the host starts a 60-s session at the user's locked pace); `onTurnOff` flips
 /// the master toggle off via `BiofeedbackPrefs`. Renders only when a nudge is pending.

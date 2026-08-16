@@ -303,7 +303,10 @@ final class SourceCoordinator: ObservableObject {
             log: straplog,   // generic-HR lifecycle → the SAME exported strap log (issue #421)
             // Surface the generic strap's standard Battery Service (0x180F) charge the SAME place the
             // WHOOP strap battery shows (the Live/device status), via the shared LiveState funnel.
-            onBattery: { [live] pct in live.setBattery(Double(pct)) })
+            onBattery: { [live] pct in live.setBattery(Double(pct)) },
+            // #polar-debug: read the toggle live at connect so a Polar strap logs its identified model
+            // (default off; the Test Centre only exposes the toggle when a Polar strap is paired).
+            polarDebug: { UserDefaults.standard.bool(forKey: AppModel.polarDebugLoggingKey) })
     }
 
     /// Build the isolated `FTMSSource` for a gym machine `id`. HR (when the machine reports it) rides the
@@ -328,6 +331,23 @@ final class SourceCoordinator: ObservableObject {
             },
             log: straplog,
             onBattery: { [live] pct in live.setBattery(Double(pct)) })
+    }
+
+    /// One duplicate-candidate's shape for the `dup-gen(#1284)` line: the window, its duration, and the two
+    /// measures that actually decide WHICH row is fuller — the stage-segment count and the decoded JSON
+    /// length. Duration cannot decide it on its own: the mode-1 re-anchor mints rows of IDENTICAL length at
+    /// two `0x49` onsets (measured 2026-08-14/15: three 390 min / 1333 B rows, and four 26 min / 266 B
+    /// fragments), so a duration-derived "code count" prints the same value for both members of the pair and
+    /// the corpus cannot adjudicate. Segments + JSON length are also the fields the issue's own analysis is
+    /// written in, so the log lines drop straight into it.
+    ///
+    /// Both terms are plain substring/length counts over the ASCII segments JSON — no parser, no locale, and
+    /// identical arithmetic in the Kotlin twin (`SourceCoordinator.dupGenShape`), so the two platforms' lines
+    /// compare directly.
+    private static func dupGenShape(_ s: CachedSleepSession) -> String {
+        let json = s.stagesJSON ?? ""
+        let segments = json.components(separatedBy: "\"stage\"").count - 1
+        return "[\(s.startTs) -> \(s.endTs)] min=\((s.endTs - s.startTs) / 60) segs=\(segments) json=\(json.utf8.count)"
     }
 
     /// Build the EXPERIMENTAL Oura source (Oura Ring gen 3/4/5) for `id`, driven by the clean-room
@@ -356,11 +376,33 @@ final class SourceCoordinator: ObservableObject {
             persist: { [storeHandle] streams in
                 Task { if let store = await storeHandle() { _ = try? await store.insert(streams, deviceId: id) } }
             },
-            persistSleepSession: { [storeHandle] session in
+            persistSleepSession: { [storeHandle, straplog] session in
                 // The ring-PROVIDED hypnogram night, upserted under the ring's OWN id (the imported/measured
                 // side, NOT the "-noop" computed sibling) so SleepMerge's imported-over-computed rule makes
                 // Oura's SleepNet staging win over NOOP's sparse-motion computed night (#325).
-                Task { if let store = await storeHandle() { _ = try? await store.upsertSleepSessions([session], deviceId: id) } }
+                Task {
+                    guard let store = await storeHandle() else { return }
+                    // #1284 duplicate-generation diagnostic (LOG-ONLY, no behaviour change). The in-source
+                    // `duplicate-gen(#1284)` line compares against a PER-CONNECTION memory list, so it is
+                    // blind to the common case: an overnight with link drops mints the duplicate across
+                    // DIFFERENT connections. Read the day's stored sessions here instead (cross-connection,
+                    // survives an app restart) and log — using the SAME `SleepSessionDedup.isDuplicate` rule
+                    // the heal uses — when this persist duplicates one. `startDelta` is END-ANCHOR DRIFT, NOT
+                    // 0x49 onset jitter: startTs is `end − laidCodes·30 s`, and the 0x49 onset is applied only
+                    // as a one-way PRE-onset clip (OuraLiveSource `sleepStart`), which does not bind when the
+                    // backward lay never reaches it — so every row can be tagged `[0x49-onset]` yet none start
+                    // AT the onset (08-16: 4,206 s startDelta over 21 s of real onset jitter). The two shapes
+                    // say WHICH row is fuller. One compact line per duplicate, to survive the log head-clip;
+                    // this is the corpus the generation-side 0x49-onset keying will be designed against.
+                    let from = session.startTs - 16 * 3600 - 3600
+                    let to = session.endTs + 3600
+                    let stored = ((try? await store.sleepSessions(deviceId: id, from: from, to: to, limit: 64)) ?? [])
+                        .filter { $0.startTs != session.startTs }
+                    for e in stored where SleepSessionDedup.isDuplicate(session, e) {
+                        straplog("Oura: dup-gen(#1284) persist \(SourceCoordinator.dupGenShape(session)) duplicates stored \(SourceCoordinator.dupGenShape(e)) startDelta=\(session.startTs - e.startTs)s (end-anchor drift) - cross-connection DB read")
+                    }
+                    _ = try? await store.upsertSleepSessions([session], deviceId: id)
+                }
             },
             log: straplog,
             onBattery: { [live] pct in live.setBattery(Double(pct)) },

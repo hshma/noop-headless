@@ -165,6 +165,14 @@ final class Repository: ObservableObject {
         computedDeviceId == canonicalComputedId ? [computedDeviceId] : [computedDeviceId, canonicalComputedId]
     }
 
+    /// Every namespace that can own a sleep row the Sleep tab currently shows: computed sources first
+    /// (they keep precedence over imported), the active id ahead of the canonical one on each side.
+    /// `CachedSleepSession` deliberately carries no device id, so a write that starts from a merged
+    /// Sleep-tab row must resolve its owner against this same union the reads use — otherwise a
+    /// historical night sitting under the CANONICAL source (after a strap re-add) looks editable but its
+    /// save silently matches nothing.
+    private var sleepOwnerIds: [String] { computedReadIds + importedReadIds }
+
     /// True when the ACTIVE strap is an Oura ring, resolved from its registry id prefix against the canonical
     /// brand table (`DeviceBrandCatalog.idPrefix`) rather than an ad-hoc "oura" literal. The device registry
     /// mints every non-WHOOP id as "<idPrefix>-<uuid>", so the stored id's prefix IS its brand key. Read/UI
@@ -512,6 +520,15 @@ final class Repository: ObservableObject {
     /// PER-FIELD skin-temperature-deviation carry — twin of the above. See `DailyMetric.lastSkinTempDay`.
     nonisolated static func lastSkinTempDay(days: [DailyMetric], todayKey: String) -> DailyMetric? {
         DailyMetric.lastSkinTempDay(days: days, todayKey: todayKey)
+    }
+
+    /// PER-FIELD respiratory carry — twin of `lastSpo2Day`, but STALENESS-BOUNDED to `Baselines.vitalCarryDays`.
+    /// SpO₂/skin-temp are sparse/imported so last-known-of-any-age is expected; respiratory is nightly, so a
+    /// weeks-old value shown as the current number is the "Respiratory 15.6 a fortnight later" bug that
+    /// `vitalCarryDays` exists to prevent. Byte-twin of the Android `lastRespRow` (#1331).
+    nonisolated static func lastRespDay(days: [DailyMetric], todayKey: String) -> DailyMetric? {
+        guard let newest = days.last(where: { $0.respRateBpm != nil && $0.day < todayKey }) else { return nil }
+        return newest.day >= Baselines.cutoffKey(todayKey: todayKey) ? newest : nil
     }
     /// The trailing 7 CALENDAR days ending today (for the week strip), oldest→newest , not the last 7
     /// stored rows, which on a stale import were old data. ISO yyyy-MM-dd compares chronologically.
@@ -1165,7 +1182,7 @@ final class Repository: ObservableObject {
 
     /// The user's learned habitual midsleep (local time-of-day seconds), or nil under
     /// `SleepStageTotals.habitualMinDays` of history (cold-start). Computed EXACTLY as
-    /// `IntelligenceEngine.computeHabitualMidsleep` does , the SAME raw imported + computed ("-noop")
+    /// `IntelligenceEngine.computeHabitualSleep` does , the SAME raw imported + computed ("-noop")
     /// sleep-session union, one `HistoryBlock` per session (effective bounds, dayKey = the LOCAL calendar
     /// day of the midpoint), deferring to the SAME shared `SleepStageTotals.habitualMidsleepSec` pure
     /// function , so the Sleep tab's main-night pick aligns to the same value the analytics rollup used.
@@ -1221,16 +1238,15 @@ final class Repository: ObservableObject {
         let stagesJSON = await restageFromRaw(start: safeStartTs, end: safeEndTs)
             ?? SleepWindowReclip.reclip(stagesJSON: storedStagesJSON, sessionStart: detectedStartTs,
                                         oldEnd: oldEndTs, newStart: safeStartTs, newEnd: safeEndTs)
-        // Apply to the source that actually OWNS this block. Try the computed source first; only fall
-        // back to the imported source when no computed row matched , so we never edit a coincidental
-        // same-startTs row in the other namespace (which the old unconditional double-write could do).
-        let computedChanged = (try? await store.applySleepEdit(
-            deviceId: computedDeviceId, detectedStartTs: detectedStartTs,
-            newStartTs: safeStartTs, newEndTs: safeEndTs, stagesJSON: stagesJSON)) ?? 0
-        if computedChanged == 0 {
-            _ = try? await store.applySleepEdit(
-                deviceId: deviceId, detectedStartTs: detectedStartTs,
-                newStartTs: safeStartTs, newEndTs: safeEndTs, stagesJSON: stagesJSON)
+        // Apply to the source that actually OWNS this block, resolved against every namespace the Sleep
+        // tab can display (computed precedence preserved by ordering). Stop at the first source that
+        // matched, so a coincidental same-startTs row in another namespace never takes a second edit —
+        // and, unlike the old computed-then-active pair, a night under the canonical source is reached.
+        for ownerDeviceId in sleepOwnerIds {
+            let changed = (try? await store.applySleepEdit(
+                deviceId: ownerDeviceId, detectedStartTs: detectedStartTs,
+                newStartTs: safeStartTs, newEndTs: safeEndTs, stagesJSON: stagesJSON)) ?? 0
+            if changed > 0 { break }
         }
         await refresh()
     }
@@ -1269,11 +1285,12 @@ final class Repository: ObservableObject {
             dismissedSleepSpans = DismissedSleepSpans.adding(startTs: detectedStartTs, endTs: endTs,
                                                              to: dismissedSleepSpans)
         }
-        // Delete from the namespace that actually owns the row: computed first, imported as a fallback.
-        let computedDeleted = (try? await store.deleteSleepSession(
-            deviceId: computedDeviceId, startTs: detectedStartTs)) ?? 0
-        if computedDeleted == 0 {
-            _ = try? await store.deleteSleepSession(deviceId: deviceId, startTs: detectedStartTs)
+        // Delete from the same union of possible owners the Sleep tab reads from, first match wins —
+        // so a night under the canonical source (post strap re-add) is actually removed, not no-op'd.
+        for ownerDeviceId in sleepOwnerIds {
+            let deleted = (try? await store.deleteSleepSession(
+                deviceId: ownerDeviceId, startTs: detectedStartTs)) ?? 0
+            if deleted > 0 { break }
         }
         await refresh()
         return snapshot
@@ -1324,11 +1341,12 @@ final class Repository: ObservableObject {
             return SleepDeletionSnapshot(session: session, ownerDeviceId: owner, endTs: session.endTs,
                                          motion: motion ?? nil, sleepState: sleepState ?? nil)
         }
-        if let computed = await row(computedDeviceId) {
-            return await snapshot(computed, owner: computedDeviceId)
-        }
-        if let imported = await row(deviceId) {
-            return await snapshot(imported, owner: deviceId)
+        // Same owner union as the edit/delete paths, so the undo snapshot records the row's REAL owner
+        // (including the canonical source) instead of guessing computed-or-active.
+        for ownerDeviceId in sleepOwnerIds {
+            if let session = await row(ownerDeviceId) {
+                return await snapshot(session, owner: ownerDeviceId)
+            }
         }
         return nil
     }
@@ -1430,7 +1448,12 @@ final class Repository: ObservableObject {
         guard inWindowGravity >= max(20, windowSeconds / 120) else { return nil }
         let hr = (try? await store.hrSamples(deviceId: deviceId, from: lo, to: hi, limit: 200_000)) ?? []
         let rr = (try? await store.rrIntervals(deviceId: deviceId, from: lo, to: hi, limit: 200_000)) ?? []
-        let resp = (try? await store.respSamples(deviceId: deviceId, from: lo, to: hi, limit: 200_000)) ?? []
+        // Same provenance refusal as the nightly scan (`IntelligenceEngine`): an Oura ring's respiration
+        // rows are its own per-window RATE stored as instrumentation, not the ~1 Hz raw ADC waveform this
+        // stager reads, so they never reach a re-stage either. See `OuraRespScale.forScoring`.
+        let resp = OuraRespScale.forScoring(
+            (try? await store.respSamples(deviceId: deviceId, from: lo, to: hi, limit: 200_000)) ?? [],
+            deviceId: deviceId)
         // Read only when the refinement below might actually use it (see `useMotionAwareWake`) — a plain
         // read cost, but no point paying it on the (default) off path.
         let useMotionAwareWake = PuffinExperiment.motionAwareWakeEnabled
@@ -1743,9 +1766,13 @@ final class Repository: ObservableObject {
                 s.map { Self.timelinePoint($0.ts, skinTempCelsius(raw: $0.raw, family: family)) }
             }.value
         case .respiration:
+            // Two quantities share this table: a WHOOP's raw respiration ADC waveform (plotted verbatim,
+            // as before) and an Oura ring's own per-window RATE in milli-bpm (0x6A instrumentation), which
+            // is scaled back to breaths/min so the track reads as ~14–16 instead of ~14,375.
+            // `OuraRespScale` is the single place that mapping lives.
             let s = (try? await store.respSamples(deviceId: source, from: from, to: to, limit: 200_000)) ?? []
             return await Task.detached(priority: .utility) {
-                s.map { Self.timelinePoint($0.ts, Double($0.raw)) }
+                s.map { Self.timelinePoint($0.ts, OuraRespScale.displayValue(raw: $0.raw, deviceId: source)) }
             }.value
         case .motion:
             // Gravity vector magnitude as a coarse movement signal (1 g at rest).
@@ -2096,6 +2123,67 @@ final class Repository: ObservableObject {
         case "active_kcal", "energy_kcal": return d.activeKcalEst
         default:                 return nil
         }
+    }
+
+    /// Which of `catalog`'s metrics hold at least one reading — the question the Explore catalog list asks
+    /// to decide which rows get the faint "no data" dot.
+    ///
+    /// PERF: the list used to answer it by calling `exploreSeries` once PER METRIC and throwing the series
+    /// away, keeping only `isEmpty`. That is ~60 full-history reads, each walking `self.days`, building a
+    /// dictionary and sorting it on the main actor, to produce 60 booleans. This asks the cheap question
+    /// instead: one DISTINCT-key query per source (a handful in total), plus one in-memory pass for the
+    /// daily-column layer.
+    ///
+    /// The source precedence MIRRORS `exploreSeries` / `series` deliberately, or the dots would disagree
+    /// with the screens they point at:
+    /// - the canonical WHOOP source unions the imported AND computed read ids (`exploreSeries` reads both;
+    ///   note `availableKeys` below unions only the imported ones, which is why this does not reuse it);
+    /// - the daily-column fallback applies to the WHOOP source ONLY, exactly as `exploreSeries` gates it;
+    /// - every other source reads its own key set verbatim.
+    ///
+    /// One deliberate difference: `metricKeys` has no day window, while the old probe used
+    /// `exploreSeries`'s ~11-year default. A metric whose only rows predate that window now reads as
+    /// "has data" rather than showing the dot. That can only ever REMOVE a dot, never add a wrong one,
+    /// and "we hold readings for this, just very old ones" is the more truthful answer anyway.
+    ///
+    /// A store that will not open returns every id (i.e. "has data"), matching the old probe's
+    /// failures-default-to-no-dot behaviour: a diagnostic dot on every row would read as data loss.
+    func nonEmptyMetricIDs(_ catalog: [MetricDescriptor]) async -> Set<String> {
+        guard let store = await ensureStore() else { return Set(catalog.map(\.id)) }
+
+        // One DISTINCT-key query per distinct source (the WHOOP one fans out over its read ids).
+        var keysBySource: [String: Set<String>] = [:]
+        for source in Set(catalog.map(\.source)) {
+            var keys = Set<String>()
+            if source == canonicalDeviceId {
+                for id in importedReadIds + computedReadIds {
+                    keys.formUnion((try? await store.metricKeys(deviceId: id)) ?? [])
+                }
+            } else {
+                keys.formUnion((try? await store.metricKeys(deviceId: source)) ?? [])
+            }
+            keysBySource[source] = keys
+        }
+
+        // The merged daily column, which `exploreSeries` layers under the WHOOP series, is handled by the
+        // pure half below: in-memory over the already-published `days`, with `contains` short-circuiting
+        // on the first day that carries the key — nothing like the 60 full merges it replaces.
+        return Self.nonEmptyMetricIDs(catalog, keysBySource: keysBySource, days: days,
+                                      whoopSource: canonicalDeviceId)
+    }
+
+    /// The decision itself, split out from the queries so it is testable with no store and no app: given
+    /// which keys each source holds and the merged daily rows, which catalog ids have data.
+    nonisolated static func nonEmptyMetricIDs(_ catalog: [MetricDescriptor],
+                                              keysBySource: [String: Set<String>],
+                                              days: [DailyMetric],
+                                              whoopSource: String = Repository.whoopSource) -> Set<String> {
+        Set(catalog.lazy.filter { metric in
+            if keysBySource[metric.source]?.contains(metric.key) == true { return true }
+            // The daily-column fallback is WHOOP-only, exactly as `exploreSeries` gates it.
+            guard metric.source == whoopSource else { return false }
+            return days.contains { dailyColumn(key: metric.key, day: $0) != nil }
+        }.map(\.id))
     }
 
     func availableKeys(source: String) async -> [String] {
@@ -2729,13 +2817,12 @@ final class Repository: ObservableObject {
     /// day-level union, so a bout detected on a second WHOOP had its zones computed from a strap that
     /// never recorded it. `source` defaults to "" (⇒ the imported branch, the union) so a caller
     /// without a row keeps today's behaviour.
-    func workoutZoneMinutes(from: Int, to: Int, age: Int, source: String = "") async -> [Double]? {
+    func workoutZoneMinutes(from: Int, to: Int, zoneSet: HRZoneSet, source: String = "") async -> [Double]? {
         guard to > from else { return nil }
         let ids = Self.workoutHrDeviceIds(source: source, activeStrapId: deviceId,
                                           importedIds: importedReadIds)
         let samples = await hrSamples(deviceIds: ids, from: from, to: to)
         guard !samples.isEmpty else { return nil }
-        let zoneSet = HRZones.zones(age: age > 0 ? Double(age) : 30)
         let tiz = HRZones.timeInZone(samples, zoneSet: zoneSet)
         let minutes = tiz.seconds.map { $0 / 60.0 }
         return minutes.contains(where: { $0 > 0 }) ? minutes : nil
@@ -2875,7 +2962,8 @@ private extension DailyMetric {
             // Raw SpO2 is on-device only (imports never carry it), so the imported row's nil is
             // backfilled from the computed fallback — otherwise the nightly means would be lost. (#93)
             spo2Red: spo2Red ?? fallback.spo2Red,
-            spo2Ir: spo2Ir ?? fallback.spo2Ir
+            spo2Ir: spo2Ir ?? fallback.spo2Ir,
+            avgSdnn: avgSdnn ?? fallback.avgSdnn
         )
     }
 
@@ -2903,7 +2991,8 @@ private extension DailyMetric {
             steps: steps,
             activeKcalEst: activeKcalEst,
             spo2Red: spo2Red,   // non-sleep field: preserved as-is (#93)
-            spo2Ir: spo2Ir
+            spo2Ir: spo2Ir,
+            avgSdnn: avgSdnn    // non-sleep (HRV) field: preserved as-is
         )
     }
 }

@@ -9,6 +9,7 @@ import com.noop.data.StreamBatch
 import com.noop.data.WhoopRepository
 import com.noop.oura.OuraRingGen
 import com.noop.oura.OuraWearState
+import com.noop.ui.NoopPrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -387,9 +388,31 @@ class SourceCoordinator(
                         _sensorMetrics.value = metrics
                         sensorSink(metrics)
                     },
+                    // #polar-debug: read the toggle live at connect so a Polar strap logs its identified
+                    // model (default off; the Test Centre only exposes the toggle when a Polar strap is paired).
+                    polarDebug = { NoopPrefs.polarDebugLogging(ctx) },
                 )
             }
         }
+    }
+
+    /**
+     * One duplicate-candidate's shape for the `dup-gen(#1284)` line: the window, its duration, and the two
+     * measures that actually decide WHICH row is fuller — the stage-segment count and the decoded JSON
+     * length. Duration cannot decide it on its own: the mode-1 re-anchor mints rows of IDENTICAL length at
+     * two `0x49` onsets (measured 2026-08-14/15: three 390 min / 1333 B rows, and four 26 min / 266 B
+     * fragments), so a duration-derived "code count" prints the same value for both members of the pair and
+     * the corpus cannot adjudicate. Segments + JSON length are also the fields the issue's own analysis is
+     * written in, so the log lines drop straight into it.
+     *
+     * Both terms are plain substring/length counts over the ASCII segments JSON — no parser, no locale, and
+     * identical arithmetic in the Swift twin (`SourceCoordinator.dupGenShape`), so the two platforms' lines
+     * compare directly.
+     */
+    private fun dupGenShape(startTs: Long, endTs: Long, stagesJSON: String?): String {
+        val json = stagesJSON ?: ""
+        val segments = json.split("\"stage\"").size - 1
+        return "[$startTs -> $endTs] min=${(endTs - startTs) / 60} segs=$segments json=${json.length}"
     }
 
     /**
@@ -423,9 +446,37 @@ class SourceCoordinator(
                 // staging over NOOP's sparse-motion computed night (#325).
                 scope.launch {
                     runCatching {
-                        repo.upsertSleepSessions(listOf(com.noop.data.SleepSession(
+                        val session = com.noop.data.SleepSession(
                             deviceId = deviceId, startTs = s.startTs, endTs = s.endTs,
-                            efficiency = s.efficiency, stagesJSON = s.stagesJson)))
+                            efficiency = s.efficiency, stagesJSON = s.stagesJson)
+                        // #1284 duplicate-generation diagnostic (LOG-ONLY). The in-source
+                        // duplicate-gen(#1284) line compares a PER-CONNECTION memory list, so it is blind to
+                        // the common case: an overnight with link drops mints the duplicate across DIFFERENT
+                        // connections. Read the day's stored sessions here (cross-connection, survives an app
+                        // restart) and log — using the SAME SleepSessionDedup.isDuplicate rule the heal uses —
+                        // when this persist duplicates one. startDelta is END-ANCHOR DRIFT, NOT 0x49 onset
+                        // jitter: startTs is `end - laidCodes*30 s`, and the 0x49 onset is applied only as a
+                        // one-way PRE-onset clip (OuraLiveSource sleepStart), which does not bind when the
+                        // backward lay never reaches it — so every row can be tagged [0x49-onset] yet none
+                        // start AT the onset (08-16: 4,206 s startDelta over 21 s of real onset jitter). The
+                        // two shapes say WHICH row is fuller. One compact line per duplicate, to survive the
+                        // log head-clip; this is the corpus the generation-side 0x49-onset keying targets.
+                        //
+                        // ISOLATED in its own runCatching: log-only means log-only. The read below is a DB
+                        // round-trip on the BLE persist path and CAN throw (locked DB, disk I/O, a store
+                        // closed under a background teardown); sharing the outer runCatching would let a
+                        // failed DIAGNOSTIC skip the upsert underneath it and silently lose the night. The
+                        // Swift twin contains its read the same way (`(try? ...) ?? []`).
+                        runCatching {
+                            val from = s.startTs - 16 * 3600 - 3600
+                            val to = s.endTs + 3600
+                            repo.sleepSessions(deviceId, from, to, 64)
+                                .filter { it.startTs != s.startTs && com.noop.analytics.SleepSessionDedup.isDuplicate(session, it) }
+                                .forEach { e ->
+                                    straplog("Oura: dup-gen(#1284) persist ${dupGenShape(s.startTs, s.endTs, s.stagesJson)} duplicates stored ${dupGenShape(e.startTs, e.endTs, e.stagesJSON)} startDelta=${s.startTs - e.startTs}s (end-anchor drift) - cross-connection DB read")
+                                }
+                        }
+                        repo.upsertSleepSessions(listOf(session))
                     }
                 }
             },

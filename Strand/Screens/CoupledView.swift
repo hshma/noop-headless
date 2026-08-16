@@ -357,7 +357,7 @@ struct CoupledView: View {
             Text("OPTIMAL")
                 .font(StrandFont.overline).tracking(StrandFont.overlineTracking)
                 .foregroundStyle(StrandPalette.textSecondary)
-            Text(StrainRangeFormat.optimalStrainRangeText(recovery: recovery))
+            Text(Self.optimalStrainRangeText(recovery: recovery))
                 .font(StrandFont.number(20))
                 .foregroundStyle(StrandPalette.chargeColor)
                 .lineLimit(1).minimumScaleFactor(0.6)
@@ -369,7 +369,7 @@ struct CoupledView: View {
     /// The optimal band's upper bound as a 0–1 fraction of the 0–21 axis, for the tube fill. 0 (empty) when
     /// recovery is unknown so the tube never fabricates a band.
     private var optimalUpperFraction: Double {
-        guard let band = StrainRangeFormat.optimalStrainRange(recovery: recovery) else { return 0 }
+        guard let band = Self.optimalStrainRange(recovery: recovery) else { return 0 }
         return max(0, min(1, Double(band.upperBound) / 21))
     }
 
@@ -715,7 +715,22 @@ struct CoupledView: View {
     //   recovery < 34 (red)         → 4–10
     //
     // nil recovery (calibrating / unscored day) → nil, the caller renders a dash, never a guessed band.
-    // (Lives in `StrainRangeFormat` now, so the headless iOS build can exclude this screen.)
+
+    /// The pure recovery→optimal-strain band. Returns nil when recovery is unknown. Bands per the doc above.
+    static func optimalStrainRange(recovery: Double?) -> ClosedRange<Int>? {
+        guard let r = recovery else { return nil }
+        switch r {
+        case 67...:   return 14...18
+        case 34..<67: return 10...14
+        default:      return 4...10
+        }
+    }
+
+    /// The optimal band as display text ("14 to 18" / "—"). Byte-identical formatting to Android.
+    static func optimalStrainRangeText(recovery: Double?) -> String {
+        guard let band = optimalStrainRange(recovery: recovery) else { return "—" }
+        return String(localized: "\(band.lowerBound) to \(band.upperBound)")
+    }
 }
 
 #if DEBUG

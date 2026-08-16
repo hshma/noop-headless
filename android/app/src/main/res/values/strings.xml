@@ -388,7 +388,7 @@
     <string name="l10n_data_sources_screen_auto_sync_periodically_5f3041e8">Auto-sync periodically</string>
     <string name="l10n_data_sources_screen_broadcast_heart_rate_as_a_bluetooth_6a44fdb4">Broadcast heart rate as a Bluetooth sensor</string>
     <string name="l10n_data_sources_screen_broadcast_hr_from_this_phone_10e5605c">Broadcast HR from this phone</string>
-    <string name="l10n_data_sources_screen_broadcast_hr_is_on_your_strap_0ad5368a">Broadcast HR is ON. Your strap is advertising its heart rate continuously, </string>
+    <string name="l10n_data_sources_screen_broadcast_hr_is_on_your_strap_0ad5368a">Broadcast HR is ON. This phone is advertising heart rate continuously, which keeps its Bluetooth radio active and drains the battery faster. Turn it off when you\'re not using it with another device.</string>
     <string name="l10n_data_sources_screen_cancel_77dfd213">Cancel</string>
     <string name="l10n_data_sources_screen_data_sources_5e43d6bb">Data Sources</string>
     <string name="l10n_data_sources_screen_every_3560d90b">Every</string>
@@ -759,6 +759,7 @@
     <string name="l10n_rhythm_screen_extra_skipped_4a153489">Extra / skipped</string>
     <string name="l10n_rhythm_screen_long_axis_02300830">Long axis</string>
     <string name="l10n_rhythm_screen_no_clear_reading_yet_92f40443">No clear reading yet</string>
+    <string name="l10n_rhythm_screen_this_device_can_t_support_a_bb41aada">This device can\'t support a rhythm reading</string>
     <string name="l10n_rhythm_screen_rhythm_c715bb28">Rhythm</string>
     <string name="l10n_rhythm_screen_short_axis_66a0b7bf">Short axis</string>
     <string name="l10n_rhythm_screen_the_numbers_7b3cbf64">The numbers</string>
@@ -1473,6 +1474,7 @@
     <string name="l10n_settings_screen_continuous_hrv_capture_1f0805d8">Continuous HRV capture</string>
     <string name="l10n_settings_screen_couldn_t_check_try_again_b3c885d9">Couldn\'t check. Try again.</string>
     <string name="l10n_settings_screen_counter_ticks_per_step_leave_at_3ce8c1d5">Counter ticks per step. Leave at 1.0 unless your steps run high. On a WHOOP 5/MG they can run very high (10× or more), so this goes up to 30. Walk a known 1,000 steps and divide NOOP\'s count by the real count to get your value.</string>
+    <string name="l10n_settings_screen_show_cycle_awareness_59709019">Show cycle awareness</string>
     <string name="l10n_settings_screen_cycle_awareness_ffb94783">Cycle awareness</string>
     <string name="l10n_settings_screen_day_cycle_background_8c254f01">Day-cycle background</string>
     <string name="l10n_settings_screen_diagnostics_3af2279f">Diagnostics</string>
@@ -2003,4 +2005,10 @@
     <string name="skin_temp_delta_title">Skin Temp Δ</string>
     <string name="skin_temp_vs_baseline">vs baseline</string>
     <string name="l10n_app_changelog_make_noop_yours_theme_colours_and_6bdef2a7">Make NOOP yours — theme colours and custom backgrounds, forty more sports with GPS routes, and a calorie heatmap</string>
+    <string name="l10n_settings_screen_custom_hr_zones_84736ca5">Custom HR zones</string>
+    <string name="l10n_settings_screen_custom_hr_zones_hint_f7fa3bae">Set the BPM where each zone begins. Turn off to restore the default percentage-of-max zones.</string>
+    <string name="l10n_settings_screen_zone_starts_a0a60d45">Zone %1$d starts</string>
+    <string name="l10n_health_screen_add_your_waist_to_unlock_your_vo_max_94c646cb">Add your waist to unlock your VO₂max</string>
+    <string name="l10n_health_screen_fix_in_settings_d7472915">Fix in Settings</string>
+    <string name="l10n_app_changelog_personalized_heart_rate_zones_compare_and_8d89ee2a">Personalized heart-rate zones, compare and switch between straps, and more honest HRV, sleep and Oura reads</string>
 </resources>

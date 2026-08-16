@@ -103,7 +103,7 @@ Tools/Backfill/                 CLI offload/replay tool
 ```
 
 The app target (`Strand/`) is the **macOS reference implementation**. The same five packages back the
-**iOS** app (`StrandiOS/` — a **headless, build-from-source-only** HealthKit sync agent with no
+**iOS** app (`StrandiOS/`, `StrandiOSShared/`, `StrandiOSWidgets/` — **build-from-source only**, no
 App Store/TestFlight; see [`IOS.md`](./IOS.md)) and the **Android** app (`android/`, Room/Kotlin). The
 packages already declare `.iOS(.v16)` and `.macOS(.v13)` and keep all UI-framework code behind
 `#if canImport(UIKit)` / `#if canImport(AppKit)` guards so the cores port unchanged.

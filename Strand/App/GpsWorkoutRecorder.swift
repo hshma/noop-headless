@@ -327,7 +327,7 @@ final class GpsWorkoutRecorder: NSObject, ObservableObject {
         // Keep the route accruing while the screen is off, matching Android's foreground-service capture.
         // Safe only because the iOS target declares the `location` UIBackgroundMode (project.yml); setting
         // this without that mode would crash when updates start.
-        manager.allowsBackgroundLocationUpdates = false
+        manager.allowsBackgroundLocationUpdates = true
         manager.pausesLocationUpdatesAutomatically = false
         manager.activityType = .fitness
         #endif

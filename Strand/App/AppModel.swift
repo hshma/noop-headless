@@ -559,12 +559,12 @@ final class AppModel: ObservableObject {
         await intelligence.analyzeRecent(skipIfUnchanged: true)
         await refreshV5Signals()
         #if os(iOS)
-        // #1021: a strap backfill routinely completes while the app is BACKGROUNDED (it runs as a
-        // bluetooth-central, so it stays alive to receive the offload). Push the freshly-scored data to
-        // Apple Health right here, on the real "new data landed" signal. The only automatic write-back
-        // used to run on scenePhase == .active, in the same block that KICKS this offload - so it raced
-        // the data it was meant to publish and last night's sleep reached Health an app-open late.
-        // Set by StrandiOSApp; nil on macOS and in tests, where there is no bridge.
+        // #980: a strap backfill routinely completes while the app is BACKGROUNDED (it runs as a
+        // bluetooth-central, so it stays alive to receive the offload). #1021: same reasoning as the
+        // widget publish above, for Apple Health. The only automatic write-back ran on
+        // scenePhase == .active, in the same block that KICKS this offload - so it raced the data it
+        // was meant to publish and last night's sleep reached Health an app-open late. Set by
+        // StrandiOSApp; nil on macOS and in tests, where there is no bridge.
         await healthWriteBack?()
         #endif
     }
@@ -1462,10 +1462,10 @@ final class AppModel: ObservableObject {
     /// HR-zone haptic coaching: buzz when crossing into the top zone (ease off) or back to recovery.
     private func coachZone(_ hr: Int?) {
         guard behavior.zoneCoaching, live.bonded, live.worn, let hr, hr >= 30 else { return }
-        let maxHR = Double(profile.hrMax)
-        guard maxHR > 0 else { return }
-        let pct = Double(hr) / maxHR
-        let zone = pct >= 0.9 ? 5 : pct >= 0.8 ? 4 : pct >= 0.7 ? 3 : pct >= 0.6 ? 2 : 1
+        guard profile.hrMax > 0 else { return }
+        // #531: route the haptic coach through the profile's effective zone set (personalized when set,
+        // conventional %HRmax otherwise) instead of hardcoded percentage bands.
+        let zone = profile.hrZoneSet.zoneNumber(forBPM: Double(hr))
         defer { lastCoachZone = zone }
         guard lastCoachZone != -1, zone != lastCoachZone else { return }
         if zone == 5, lastCoachZone < 5 { buzz(loops: 3) }          // entered max , ease off
@@ -1622,10 +1622,18 @@ final class AppModel: ObservableObject {
     /// nil band → no target → no notification. Android twin: AppViewModel's days-collector call.
     func evaluateStrainTarget() {
         guard let row = repo.today else { return }
+        // The coupled 0-21 axis (and its optimal strain band) renders on the macOS Coupled screen;
+        // the headless iOS build strips Screens/, so `CoupledView` doesn't compile there. The nudge
+        // itself is macOS-adjacent anyway (no coupled UI on iOS), so iOS just reports nil.
+#if os(macOS)
+        let target21 = CoupledView.optimalStrainRange(recovery: row.recovery)?.lowerBound
+#else
+        let target21: Int? = nil
+#endif
         StrainTargetNotifier.onDayUpdate(
             day: row.day,
             dayStrain21: row.strain.map { UnitFormatter.effortValue($0, scale: .whoop) },
-            target21: StrainRangeFormat.optimalStrainRange(recovery: row.recovery)?.lowerBound,
+            target21: target21,
             enabled: behavior.strainTargetNudge)
     }
 
@@ -1649,6 +1657,26 @@ final class AppModel: ObservableObject {
     var cycleAwarenessEnabled: Bool {
         get { UserDefaults.standard.bool(forKey: Self.cycleAwarenessKey) }
         set { UserDefaults.standard.set(newValue, forKey: Self.cycleAwarenessKey) }
+    }
+
+    /// The user's "not for me" opt-out of cycle awareness — a respectful, USER-controlled hide, never
+    /// age-based (menopause age varies too widely to infer). When true, the cycle-awareness OFFER is
+    /// suppressed on Today and Health; the Automations toggle stays visible so it's reversible. Default
+    /// false. Distinct from `cycleAwarenessEnabled` (active tracking): this hides the invitation itself.
+    static let cycleAwarenessHiddenKey = "noopCycleAwarenessHidden"
+    var cycleAwarenessHidden: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.cycleAwarenessHiddenKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.cycleAwarenessHiddenKey) }
+    }
+
+    /// #polar-debug: whether a connecting Polar strap logs the model NOOP identifies it as (+ its PMD/HRV
+    /// capability summary) to the strap log. Default off; the Test Centre only exposes the toggle when a
+    /// Polar strap is paired. Diagnostic-only — nothing gates behaviour on it. Twin of Android
+    /// `NoopPrefs.KEY_POLAR_DEBUG_LOGGING`.
+    static let polarDebugLoggingKey = "noopPolarDebugLogging"
+    var polarDebugLogging: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.polarDebugLoggingKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.polarDebugLoggingKey) }
     }
 
     /// Recompute the v5 skin-temp suite snapshots (cycle phase + body clock) from the current history.

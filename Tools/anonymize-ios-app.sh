@@ -16,10 +16,8 @@
 #         -derivedDataPath build/ios-dd CODE_SIGNING_ALLOWED=NO build
 #     Tools/anonymize-ios-app.sh build/ios-dd/Build/Products/Release-iphoneos/NOOP.app
 #
-# os.walk below recurses the WHOLE bundle, so every Mach-O (main executable, embedded
-# frameworks/dylibs) is scrubbed and residual-checked along with everything else. (The old
-# embedded watch app NOOP.app/Watch/NOOPWatch.app is gone — the headless iOS build carries no
-# watch companion.)
+# os.walk below recurses the WHOLE bundle, so the embedded watch app (NOOP.app/Watch/NOOPWatch.app)
+# and its complication .appex are scrubbed and residual-checked along with everything else.
 #
 # The replacement is the SAME byte length as the original path, so all Mach-O offsets stay
 # valid; only the read-only string section changes. The script reads $HOME at runtime and

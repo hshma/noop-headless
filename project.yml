@@ -17,7 +17,7 @@ configFiles:
   Release: Config/BundleId.xcconfig
 settings:
   base:
-    MARKETING_VERSION: "10.0.0"
+    MARKETING_VERSION: "10.1.0"
     # iOS build number (CFBundleVersion). GLOBAL so the iOS app AND its widget extension inherit the
     # SAME value — they must match or iOS warns "extension version must match parent app" (#416).
     # macOS sets its own CFBundleVersion on the Strand target and is unaffected by this.
@@ -54,6 +54,12 @@ packages:
   # zero CoreBluetooth, so it stays headless/JVM-testable; the app target imports it for OuraLiveSource.
   OuraProtocol:
     path: Packages/OuraProtocol
+  # Clean-room local Polar sensor facts: model identification + PMD stream capability catalog (pure value
+  # types, zero CoreBluetooth, headless/JVM-testable). The app target imports it so StandardHRSource can
+  # log which Polar model a connecting strap is, and the Test Centre can auto-detect it from the paired
+  # record. The live PMD data path is not wired yet — this is identification/diagnostics only.
+  PolarProtocol:
+    path: Packages/PolarProtocol
   # Compresses the full-database `.noopbak` backup (single-entry deflate ZIP) in DataBackup.swift.
   # Already resolved transitively via StrandImport; linked directly so the app target can
   # `import ZIPFoundation`. Same exact version as StrandImport's, so SPM resolves one copy.
@@ -142,14 +148,17 @@ targets:
       - package: MarkdownUI
       - package: ZIPFoundation
       - package: OuraProtocol
+      - package: PolarProtocol
   StrandTests:
     type: bundle.unit-test
     platform: macOS
     deploymentTarget: "13.0"
     sources:
-      - StrandTests
-      # WidgetSnapshot (and with it StrandiOSShared/) was removed with the stripped iOS widget target,
-      # so its AltStore App Group resolver no longer compiles into the test bundle.
+      - path: StrandTests
+        excludes:
+          # WidgetSnapshot (and with it StrandiOSShared/) was removed with the stripped iOS widget
+          # target, so its test (and the AltStore App Group resolver it exercised) has no subject.
+          - WidgetSnapshotTests.swift
     # Same wrapper as the app target, so the OURA_CLOUD_IMPORT-gated Oura tests compile exactly
     # when the app's Oura lane does (flag + creds both come from the untracked OuraSecrets.xcconfig).
     configFiles:
@@ -263,12 +272,30 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         # Headless sync agent: staying alive as a bluetooth-central lets the app receive strap
         # offloads and the periodic backfill while backgrounded, and HealthKit's own observer +
-        # background-delivery keeps the iOS side of the pipe fed without any iOS background mode.
+        # background-delivery keeps the iOS side of the pipe fed. `location` / `fetch` are adopted
+        # from upstream: the former keeps recording a backgrounded outdoor workout's GPS route
+        # (GpsWorkoutRecorder.allowsBackgroundLocationUpdates), the latter lets the scheduled debug
+        # auto-export submit a BGAppRefreshTaskRequest (ScheduledDebugExport).
         UIBackgroundModes:
           - bluetooth-central
+          - location
+          - fetch
+        # #510: permit the scheduled debug auto-export's BGAppRefreshTask identifier. Built from
+        # $(PRODUCT_BUNDLE_IDENTIFIER) so it tracks BUNDLE_ID_PREFIX automatically; MUST still match
+        # ScheduledDebugExport.bgTaskIdentifier EXACTLY (which derives it from Bundle.main the same
+        # way) and be registered at launch (StrandiOSApp.init), or iOS refuses to schedule/deliver it.
+        BGTaskSchedulerPermittedIdentifiers:
+          - $(PRODUCT_BUNDLE_IDENTIFIER).debugexport
         NSBluetoothAlwaysUsageDescription: "NOOP connects directly to your WHOOP strap over Bluetooth to read heart rate, R-R intervals, battery, and sensor data locally on your iPhone. Nothing leaves your device."
+        NSLocationWhenInUseUsageDescription: "NOOP records your route during an outdoor workout to show distance, pace, and a map, and keeps recording while the screen is off. The route stays on your device. Nothing leaves it."
         NSHealthShareUsageDescription: "NOOP reads your own Apple Health data on-device to back up and sync what your strap computed. Nothing leaves your device."
         NSHealthUpdateUsageDescription: "NOOP writes the metrics it computes from your strap back into Apple Health, on-device and only when you allow it."
+        NSMotionUsageDescription: "NOOP reads your iPhone's step count for a walking or running workout to show steps in the activity summary. It stays on your device. Nothing leaves it."
+        # #155: expose the app's Documents folder to Files/Shortcuts so the user's Siri Shortcut can
+        # read the opt-in noop_sync.txt drop file (Apple-Health-free export for sideloaded installs).
+        # Both keys are required for the folder to actually appear in Files.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         # #187: kept for parity with the macOS target even though this build carries no Coach UI —
         # the opt-in AI Coach's "Custom (OpenAI-compatible)" provider can point at a LOCAL LLM on
         # the LAN. ATS blocks cleartext by default; NSAllowsLocalNetworking exempts loopback/.local/
@@ -307,6 +334,7 @@ targets:
       - package: StrandImport
       - package: StrandDesign
       - package: ZIPFoundation
+      - package: PolarProtocol
       # Headless build: the WidgetKit extension, Live Activity and the embedded watchOS app are all
       # stripped from this target (their targets below are removed). MarkdownUI is only imported by
       # the stripped Coach screens, so it leaves the iOS dependency list too.

@@ -33,11 +33,6 @@ private struct InsightsLoadKey: Equatable {
     let dayKey: String
 }
 
-/// #833 (Insights freeze): the load-cache snapshot (`InsightsLoadCache`, now in Data/PageCacheModels.swift)
-/// is parked on the long-lived Repository so a re-mount (macOS keys the NavigationSplitView detail with
-/// `.id`, so every sidebar switch cold-mounts the screen) can RESTORE it in-memory instead of re-running the
-/// full history read on the @MainActor. Consumed only when the seq AND the dayKey still match.
-
 struct InsightsView: View {
     @EnvironmentObject var repo: Repository
     /// Deep-link into the v5 "What moves you" hub (the n-of-1 ranked-effect + dose-response surface).

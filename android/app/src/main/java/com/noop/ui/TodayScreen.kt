@@ -284,6 +284,7 @@ fun TodayScreen(
     val spo2CandidateByDay by viewModel.spo2CandidateByDay.collectAsStateWithLifecycle()
     val v5Signals by viewModel.v5Signals.collectAsStateWithLifecycle()
     val cycleEnabled by viewModel.cycleTrackingEnabled.collectAsStateWithLifecycle()
+    val cycleHidden by viewModel.cycleAwarenessHidden.collectAsStateWithLifecycle()
     val periodStarts by viewModel.periodStarts.collectAsStateWithLifecycle()
     var showCycleTracker by remember { mutableStateOf(false) }
     val live by viewModel.live.collectAsStateWithLifecycle()
@@ -522,7 +523,9 @@ fun TodayScreen(
                 // A wide window: SoC readings are sparse (~8 min apart), so a few days back is plenty for the
                 // estimator to find the trailing discharge run and still cheap to load.
                 val from = now - 14L * 86_400
-                val samples = viewModel.repo.batterySamples("my-whoop", from, now, limit = 2_000)
+                // #1304/#512: a 2nd active strap banks its SoC under "whoop-<uuid>", so a "my-whoop" read
+                // returned empty and the runtime estimate went blank. Read the active strap's own battery.
+                val samples = viewModel.repo.batterySamples(viewModel.activeStrapId, from, now, limit = 2_000)
                     .mapNotNull { s -> s.soc?.let { s.ts to it } }
                 val rated = if (liveSnap.whoop5) BatteryEstimator.ratedLifeHoursWhoop5
                             else BatteryEstimator.ratedLifeHoursWhoop4
@@ -978,6 +981,11 @@ fun TodayScreen(
     val lastSkinTempDay: DailyMetric? = remember(days, carryOverTodayKey, selectedDayOffset, displayMetric) {
         if (selectedDayOffset == 0) lastSkinTempRow(days, maxOf(displayMetric?.day ?: "", carryOverTodayKey)) else null
     }
+    // PER-FIELD respiratory carry (#1331): the freshest strictly-prior row that actually HAS a breaths/min,
+    // since lastVitalsDay can land on a night with HRV/RHR but no respiratory. Twin of lastSpo2Day.
+    val lastRespDay: DailyMetric? = remember(days, carryOverTodayKey, selectedDayOffset, displayMetric) {
+        if (selectedDayOffset == 0) lastRespRow(days, maxOf(displayMetric?.day ?: "", carryOverTodayKey)) else null
+    }
     // Carry-over Charge for TODAY, the prior scored row's recovery + its "Last night · <date>" caption.
     // Derived from lastScoredRecoveryDay so Charge and every other recovery tile carry the SAME prior day.
     val lastScoredCharge: LastCharge? = remember(lastScoredRecoveryDay) {
@@ -1364,7 +1372,7 @@ fun TodayScreen(
                 TodaySection.YOUR_CARDS ->
                     selectedDayOffset == 0 && visibleDashboardCards.isNotEmpty()
                 TodaySection.MENSTRUAL_CYCLE ->
-                    selectedDayOffset == 0 &&
+                    selectedDayOffset == 0 && !cycleHidden &&
                         (cycleOptInApplies(profileStore.sex) || cycleEnabled || periodStarts.isNotEmpty())
                 TodaySection.JOURNAL ->
                     selectedDayOffset == 0 && journalReminderOn
@@ -1498,6 +1506,7 @@ fun TodayScreen(
                                     lastScoredCharge = lastScoredCharge,
                                     carriedDay = lastScoredRecoveryDay,
                                     spo2CarryDay = lastSpo2Day,
+                                    respCarryDay = lastRespDay,
                                     unitSystem = unitSystem,
                                     effortScale = effortScale,
                                     effortForDay = effortForDay,   // #1001: same figure as the hero ring
@@ -1552,6 +1561,7 @@ fun TodayScreen(
                             vitalsDay = lastVitalsDay,
                             spo2Day = lastSpo2Day,
                             skinTempDay = lastSkinTempDay,
+                            respDay = lastRespDay,
                             stress = stressToday,
                             fitnessAge = fitnessAgeToday,
                             vitality = vitalityToday,
@@ -3147,6 +3157,7 @@ private fun YourCardsSection(
     vitalsDay: DailyMetric?,
     spo2Day: DailyMetric?,
     skinTempDay: DailyMetric?,
+    respDay: DailyMetric?,
     stress: Double?,
     fitnessAge: Double?,
     vitality: Double?,
@@ -3163,6 +3174,10 @@ private fun YourCardsSection(
     onCustomise: () -> Unit,
     spo2CandidateByDay: Map<String, Double> = emptyMap(),
 ) {
+    // #1331 parity: honor the °C/°F preference on the Skin Temp card, the way Health / Compare (and the
+    // Swift twin) do. The classic dashboard hardcoded Celsius here alone, so a °F user saw °C on this
+    // screen only.
+    val fahrenheit = UnitPrefs.temperature(LocalContext.current) == TemperatureUnit.FAHRENHEIT
     Box(modifier = Modifier.fillMaxWidth().staggeredAppear(2)) {
         Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
             // Header: "YOUR CARDS" overline + a right-aligned blue EDIT action (the WHOOP ✎ affordance).
@@ -3183,6 +3198,8 @@ private fun YourCardsSection(
                         vitalsDay = vitalsDay,
                         spo2Day = spo2Day,
                         skinTempDay = skinTempDay,
+                        respDay = respDay,
+                        fahrenheit = fahrenheit,
                         stress = stress,
                         fitnessAge = fitnessAge,
                         vitality = vitality,
@@ -3199,6 +3216,7 @@ private fun YourCardsSection(
                         day = day,
                         carriedDay = carriedDay,
                         vitalsDay = vitalsDay,
+                        respDay = respDay,
                         stress = stress,
                         fitnessAge = fitnessAge,
                         vitality = vitality,
@@ -3326,6 +3344,7 @@ private fun dashboardCardFraction(
     day: DailyMetric?,
     carriedDay: DailyMetric?,
     vitalsDay: DailyMetric?,
+    respDay: DailyMetric?,
     stress: Double?,
     fitnessAge: Double?,
     vitality: Double?,
@@ -3340,7 +3359,11 @@ private fun dashboardCardFraction(
         DashboardCard.VITALITY -> over(vitality, 100.0)
         DashboardCard.HRV -> over(day?.avgHrv ?: vitalsDay?.avgHrv, 120.0)
         DashboardCard.RESTING_HR -> over((day?.restingHr ?: vitalsDay?.restingHr)?.toDouble(), 100.0)
-        DashboardCard.RESPIRATORY -> over(day?.respRateBpm ?: vitalsDay?.respRateBpm, 24.0)
+        // PER-FIELD carry: today → the STALENESS-BOUNDED prior night (`respDay` = lastRespRow). The
+        // unbounded `vitalsDay?.respRateBpm` is dropped on purpose — it picks the newest row with ANY
+        // vital regardless of age and printed one CSV import's 15.6 as today's rate for a fortnight
+        // (#1331). Byte-twin of the Swift `lastRespDay` card.
+        DashboardCard.RESPIRATORY -> over(day?.respRateBpm ?: respDay?.respRateBpm, 24.0)
         DashboardCard.STEPS -> {
             val steps = (day?.steps ?: importedStepsForDay ?: estimatedStepsForDay)?.toDouble()
             over(steps, 10000.0)
@@ -3373,6 +3396,7 @@ private fun dashboardCardValue(
     vitalsDay: DailyMetric?,
     spo2Day: DailyMetric?,
     skinTempDay: DailyMetric?,
+    respDay: DailyMetric?,
     stress: Double?,
     fitnessAge: Double?,
     vitality: Double?,
@@ -3382,6 +3406,7 @@ private fun dashboardCardValue(
     hydrationTotalMl: Double,
     hydrationGoalMl: Int,
     spo2CandidateByDay: Map<String, Double> = emptyMap(),
+    fahrenheit: Boolean = false,
 ): String {
     fun withUnit(s: String): String =
         if (s == NO_DATA) NO_DATA else if (card.unit.isEmpty()) s else "$s ${card.unit}"
@@ -3395,7 +3420,11 @@ private fun dashboardCardValue(
         DashboardCard.RESTING_HR ->
             withUnit((day?.restingHr ?: vitalsDay?.restingHr)?.toString() ?: NO_DATA)
         DashboardCard.RESPIRATORY ->
-            withUnit((day?.respRateBpm ?: vitalsDay?.respRateBpm)?.let { String.format(Locale.US, "%.1f", it) } ?: NO_DATA)
+            // PER-FIELD carry: today → the STALENESS-BOUNDED `respDay` (lastRespRow). The unbounded
+            // `vitalsDay?.respRateBpm` is dropped on purpose (see the gauge site + Swift `lastRespDay`):
+            // it had no age bound and showed a fortnight-old imported 15.6 as today's rate (#1331). A gap
+            // past the window now reads NO_DATA — the truthful answer when nobody measured.
+            withUnit((day?.respRateBpm ?: respDay?.respRateBpm)?.let { String.format(Locale.US, "%.1f", it) } ?: NO_DATA)
         DashboardCard.BLOOD_OXYGEN ->
             // PER-FIELD carry: the whole-row carries (vd) land on rows whose spo2Pct is null (the engine
             // writes spo2Pct = null on computed rows), so fall through to the last row that HAS one.
@@ -3410,7 +3439,7 @@ private fun dashboardCardValue(
             // Always label the scale; bare "−0.1°" next to a 34° deep-timeline chart looked broken.
             val v = vd?.skinTempDevC ?: skinTempDay?.skinTempDevC
             if (v == null) NO_DATA
-            else com.noop.analytics.SkinTempDisplay.format(v, fahrenheit = false)
+            else com.noop.analytics.SkinTempDisplay.format(v, fahrenheit = fahrenheit)
         }
         DashboardCard.SLEEP -> sleepValue(vd)
         DashboardCard.STEPS -> {
@@ -4629,6 +4658,9 @@ private fun MetricGrid(
     // spo2Pct is null (computed rows never carry one), so the Blood Oxygen tile falls through to the
     // last row that actually has a reading. Mirrors iOS TodayView.lastSpo2Day (carriedVital's per-field fallback).
     spo2CarryDay: DailyMetric? = null,
+    // PER-FIELD respiratory carry (#1331): same reason as spo2CarryDay — respiratory needs a longer
+    // clean sleep R-R segment than HRV, so carriedDay can land on a night with HRV but no breaths/min.
+    respCarryDay: DailyMetric? = null,
     unitSystem: UnitSystem = UnitSystem.METRIC,
     effortScale: EffortScale = EffortScale.HUNDRED,
     // #1001: the day's resolved Effort (live-preferring for today, floored at the stored row). Threaded
@@ -4750,7 +4782,7 @@ private fun MetricGrid(
             )
         },
         KeyMetric.RESPIRATORY to run {
-            val v = d?.respRateBpm ?: carriedDay?.respRateBpm
+            val v = d?.respRateBpm ?: carriedDay?.respRateBpm ?: respCarryDay?.respRateBpm
             KeyTileData(
                 label = uiString(R.string.l10n_today_screen_respiratory_1cd8c175),
                 value = v?.let { String.format(Locale.US, "%.1f", it) } ?: NO_DATA,
@@ -5118,9 +5150,12 @@ private fun HeartRateTrendCard(
         // that could disagree with the Sleep tab and the Coupled view's bed-wake read for a night stored
         // as more than one block (#294).
         sleepToday = runCatching {
-            val overlapping = viewModel.repo.sleepSessions("my-whoop", start - 18 * 3600L, end)
+            // #1304/#512: union across the active strap (like the hrBucketsUnion read just above) — a 2nd
+            // strap's night is banked under "whoop-<uuid>" and a raw "my-whoop" read misses it, so the
+            // hero showed no sleep band. Single-WHOOP collapses to "my-whoop", byte-identical.
+            val overlapping = viewModel.repo.sleepSessionsUnion(viewModel.activeStrapId, start - 18 * 3600L, end)
                 .filter { it.startTs <= end && it.endTs >= start }   // overlaps the window
-            val habitualMidsleepSec = viewModel.repo.habitualMidsleepSec("my-whoop")
+            val habitualMidsleepSec = viewModel.repo.habitualMidsleepSec(viewModel.activeStrapId)
             mainSleepSpan(overlapping, habitualMidsleepSec)?.let { (spanStart, spanEnd) ->
                 SleepSession(deviceId = "my-whoop", startTs = spanStart, endTs = spanEnd)
             }

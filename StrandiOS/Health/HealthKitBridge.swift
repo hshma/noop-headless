@@ -72,7 +72,8 @@ final class HealthKitBridge: ObservableObject {
 
     private var writeTypes: Set<HKSampleType> {
         var s = Set<HKSampleType>()
-        for id in HealthKitBridge.quantityWriteIds + HealthKitBridge.highResQuantityWriteIds {
+        for id in HealthKitBridge.quantityWriteIds + HealthKitBridge.highResQuantityWriteIds
+            where !HealthKitBridge.writeDenied.contains(id) {
             if let t = HKObjectType.quantityType(forIdentifier: id) { s.insert(t) }
         }
         if let sleep = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) { s.insert(sleep) }
@@ -86,7 +87,9 @@ final class HealthKitBridge: ObservableObject {
     /// because the new types are still `.notDetermined`.
     private var legacyCoreWriteTypes: Set<HKSampleType> {
         var s = Set<HKSampleType>()
-        for id in HealthKitBridge.quantityWriteIds { if let t = HKObjectType.quantityType(forIdentifier: id) { s.insert(t) } }
+        for id in HealthKitBridge.quantityWriteIds where !HealthKitBridge.writeDenied.contains(id) {
+            if let t = HKObjectType.quantityType(forIdentifier: id) { s.insert(t) }
+        }
         if let sleep = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) { s.insert(sleep) }
         return s
     }
@@ -115,6 +118,16 @@ final class HealthKitBridge: ObservableObject {
     private static let quantityWriteIds: [HKQuantityTypeIdentifier] = [
         .restingHeartRate, .heartRateVariabilitySDNN, .oxygenSaturation, .respiratoryRate
     ]
+    /// Identifiers that must NEVER enter a `requestAuthorization(toShare:)` set, filtered out of every
+    /// write set below (#1366). HealthKit reserves some quantity types to Apple Watch —
+    /// `.appleSleepingWristTemperature`, the only type that fits a worn wrist skin temperature, is one —
+    /// and asking to SHARE such a type does not fail softly: it raises an uncatchable ObjC
+    /// `NSInvalidArgumentException` ("Authorization to share the following types is disallowed") that
+    /// terminates the app on launch (verified on device, iOS 27). Swift `try/catch` cannot intercept an
+    /// `NSException`, so the ONLY defense is to keep read-only ids out of the share set. Filtering here
+    /// makes that structural: a read-only id added to a write list by mistake is dropped from the ask
+    /// instead of bricking launch, turning a ship-and-crash into a no-op.
+    private static let writeDenied: Set<HKQuantityTypeIdentifier> = [.appleSleepingWristTemperature]
     // High-res write-back shares: the continuous 1-minute HR stream, and the energy/distance samples
     // attached to written workouts. Kept out of `quantityWriteIds` so `legacyCoreWriteTypes` (the
     // auth-resume set) stays exactly what pre-update users granted.
@@ -457,7 +470,8 @@ final class HealthKitBridge: ObservableObject {
                         deepMin: a.deepMin, remMin: a.remMin, lightMin: a.coreMin, disturbances: nil,
                         restingHr: a.restingHr.map { Int($0.rounded()) }, avgHrv: a.hrv,
                         recovery: nil, strain: nil, exerciseCount: nil,
-                        spo2Pct: a.spo2, skinTempDevC: nil, respRateBpm: a.respRate)
+                        spo2Pct: a.spo2, skinTempDevC: nil, respRateBpm: a.respRate,
+                        avgSdnn: a.hrv)   // Apple's HRV IS SDNN — mirror it into the SDNN field too
         }
         // Flatten to the generic metricSeries the shared Apple Health screen, the Today apple-health
         // sparklines, and the Metric Explorer read from — repo.series(key:source:"apple-health")
@@ -687,8 +701,16 @@ final class HealthKitBridge: ObservableObject {
             if let rhr = row.restingHr {
                 add(.restingHeartRate, HKUnit.count().unitDivided(by: .minute()), Double(rhr), row.day, at)
             }
-            if let hrv = row.avgHrv {
-                add(.heartRateVariabilitySDNN, .secondUnit(with: .milli), hrv, row.day, at)
+            // Export the GENUINE SDNN (v31) when present — the strap's `avgHrv` is RMSSD, which HealthKit
+            // has no field for, so writing it under `.heartRateVariabilitySDNN` mislabels it. `avgSdnn` is the
+            // 5-min SDNN index, deliberately window-matched to Apple's own short-window SDNN samples so the
+            // written values sit consistently in the user's Health SDNN history (a whole-night SD would land
+            // 2-3× high). WHOOP rows backfill `avgSdnn` from stored raw R-R on the next re-score; Apple rows'
+            // `avgHrv` already IS SDNN. The `avgHrv` fallback fires for those two before re-scoring, and
+            // permanently for summary-only sources (Oura) that give RMSSD with no raw R-R to derive SDNN from
+            // — HealthKit's single HRV type leaves no better label there.
+            if let sdnn = row.avgSdnn ?? row.avgHrv {
+                add(.heartRateVariabilitySDNN, .secondUnit(with: .milli), sdnn, row.day, at)
             }
             if let spo2 = row.spo2Pct {
                 add(.oxygenSaturation, .percent(), spo2 / 100, row.day, at)

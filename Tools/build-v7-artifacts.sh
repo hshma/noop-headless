@@ -57,8 +57,10 @@ else echo "  ✗ macOS build FAILED"; grep -E 'error:' /tmp/v7a-mac.log | sed 's
 # ── iOS unsigned (for AltStore/SideStore) ──────────────────────────────────────
 echo "═══ iOS (unsigned Release) ═══"
 rm -rf build/ios-dd
-# Destination-driven (NOT -sdk iphoneos). The headless build has no watchOS targets to embed, but the
-# destination still builds each target for its own platform; output lands in Release-iphoneos.
+# Destination-driven (NOT -sdk iphoneos): the iOS app now embeds the watchOS app at
+# NOOP.app/Watch/NOOPWatch.app, and forcing the iOS SDK on the whole scheme would compile the
+# watch targets against iOS (where watch-only widget families like .accessoryCorner do not exist).
+# The destination lets each target build for its own platform; output still lands in Release-iphoneos.
 xcodebuild -scheme NOOPiOS -configuration Release -destination 'generic/platform=iOS' \
   -derivedDataPath build/ios-dd CODE_SIGNING_ALLOWED=NO build >/tmp/v7a-ios.log 2>&1
 IOSAPP="build/ios-dd/Build/Products/Release-iphoneos/NOOP.app"
@@ -69,9 +71,12 @@ if [ -d "$IOSAPP" ]; then
   if [ -n "$LEAK" ]; then echo "  ✗ LEAK in $LEAK"; else echo "  ✓ no home-path leak"; fi
   STAGE="build/ios-stage"; rm -rf "$STAGE"; mkdir -p "$STAGE/Payload"
   cp -R "$IOSAPP" "$STAGE/Payload/"
-  # The headless build embeds no watch app, but a stale bundle from an older checkout still might —
-  # the free-Apple-ID re-signing regression (#751) applies to any nested companion. Thin it from the
-  # SIDELOAD payload only; build-from-source stays untouched.
+  # Strip the embedded watchOS app from the SIDELOAD payload only. Re-signing a nested watch app + its
+  # complication under a free Apple ID is an Apple limitation that crashes AltStore / SideStore mid-install
+  # with InvalidCompanionAppBundleIdentifier (the v7.2.0 regression). Build-from-source still ships the watch
+  # ($IOSAPP, already anonymized + leak-checked, is untouched); only this staged copy is thinned. The iOS app
+  # has no runtime dependency on the watch bundle. The replaceable capability-template signature is
+  # deliberately applied only after this final bundle mutation.
   if [ -d "$STAGE/Payload/NOOP.app/Watch" ]; then
     rm -rf "$STAGE/Payload/NOOP.app/Watch"
     echo "  ✓ stripped embedded watch app from the sideload IPA (free-Apple-ID install fix; #751 mp3geek)"

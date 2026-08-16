@@ -194,7 +194,7 @@
     <string name="l10n_data_sources_screen_auto_sync_periodically_5f3041e8">Auto-sync périodiquement</string>
     <string name="l10n_data_sources_screen_broadcast_heart_rate_as_a_bluetooth_6a44fdb4">Diffuser la fréquence cardiaque comme capteur Bluetooth</string>
     <string name="l10n_data_sources_screen_broadcast_hr_from_this_phone_10e5605c">Diffusion de la fréquence cardiaque depuis ce téléphone</string>
-    <string name="l10n_data_sources_screen_broadcast_hr_is_on_your_strap_0ad5368a">Diffusion de la fréquence cardiaque en direct. Votre bracelet annonce sa fréquence cardiaque en continu, </string>
+    <string name="l10n_data_sources_screen_broadcast_hr_is_on_your_strap_0ad5368a">La diffusion de la fréquence cardiaque est ACTIVÉE. Ce téléphone diffuse la fréquence cardiaque en continu, ce qui maintient le Bluetooth actif et décharge plus vite la batterie. Désactivez-la lorsque vous ne l\'utilisez pas avec un autre appareil.</string>
     <string name="l10n_data_sources_screen_cancel_77dfd213">Annuler</string>
     <string name="l10n_data_sources_screen_data_sources_5e43d6bb">Sources de données</string>
     <string name="l10n_data_sources_screen_every_3560d90b">Chaque</string>
@@ -573,6 +573,7 @@
     <string name="l10n_rhythm_screen_extra_skipped_4a153489">Extra / décroché</string>
     <string name="l10n_rhythm_screen_long_axis_02300830">Axe long</string>
     <string name="l10n_rhythm_screen_no_clear_reading_yet_92f40443">Aucune lecture claire pour l\'instant</string>
+    <string name="l10n_rhythm_screen_this_device_can_t_support_a_bb41aada">Cet appareil ne peut pas fournir de lecture du rythme</string>
     <string name="l10n_rhythm_screen_rhythm_c715bb28">Rythme</string>
     <string name="l10n_rhythm_screen_short_axis_66a0b7bf">Axe court</string>
     <string name="l10n_rhythm_screen_the_numbers_7b3cbf64">Les chiffres</string>
@@ -1279,6 +1280,7 @@
     <string name="l10n_settings_screen_continuous_hrv_capture_1f0805d8">Capture continue de la VFC</string>
     <string name="l10n_settings_screen_couldn_t_check_try_again_b3c885d9">Impossible de vérifier. Réessayez.</string>
     <string name="l10n_settings_screen_counter_ticks_per_step_leave_at_3ce8c1d5">Impulsions du compteur par pas. Laissez à 1,0 sauf si vos pas sont très élevés. Sur un WHOOP 5/MG, ils peuvent être très élevés (10× ou plus), donc ceci va jusqu\'à 30. Marchez un nombre connu de 1 000 pas et divisez le comptage de NOOP par le comptage réel pour obtenir votre valeur.</string>
+    <string name="l10n_settings_screen_show_cycle_awareness_59709019">Afficher la conscience du cycle</string>
     <string name="l10n_settings_screen_cycle_awareness_ffb94783">Conscience du cycle</string>
     <string name="l10n_settings_screen_day_cycle_background_8c254f01">Fond du cycle journalier</string>
     <string name="l10n_settings_screen_diagnostics_3af2279f">Diagnostics</string>
@@ -1976,4 +1978,10 @@
     <string name="skin_temp_delta_title">Temp. cutanée Δ</string>
     <string name="skin_temp_vs_baseline">vs référence</string>
     <string name="l10n_app_changelog_make_noop_yours_theme_colours_and_6bdef2a7">NOOP à votre image — couleurs d\'accent et fonds personnalisés, quarante sports de plus avec tracés GPS, et une carte de chaleur des calories</string>
+    <string name="l10n_settings_screen_custom_hr_zones_84736ca5">Zones FC personnalisées</string>
+    <string name="l10n_settings_screen_custom_hr_zones_hint_f7fa3bae">Définis la fréquence cardiaque à laquelle chaque zone commence. Désactive pour rétablir les zones par défaut en pourcentage de la fréquence maximale.</string>
+    <string name="l10n_settings_screen_zone_starts_a0a60d45">Début de la zone %1$d</string>
+    <string name="l10n_health_screen_add_your_waist_to_unlock_your_vo_max_94c646cb">Ajoute ton tour de taille pour débloquer ta VO₂max</string>
+    <string name="l10n_health_screen_fix_in_settings_d7472915">Corriger dans les réglages</string>
+    <string name="l10n_app_changelog_personalized_heart_rate_zones_compare_and_8d89ee2a">Zones de fréquence cardiaque personnalisées, comparer et changer de sangle, et des lectures HRV, sommeil et Oura plus honnêtes</string>
 </resources>

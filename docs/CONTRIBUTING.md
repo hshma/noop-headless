@@ -19,6 +19,7 @@ non-negotiable (especially on the Bluetooth path).
 ## Table of contents
 
 - [Ground rules](#ground-rules)
+- [Contributor roles & the issue/PR workflow](#contributor-roles--the-issuepr-workflow)
 - [Repository layout](#repository-layout)
 - [Build & test](#build--test)
 - [The design system is the law](#the-design-system-is-the-law)
@@ -57,13 +58,45 @@ A few principles run through the whole codebase. Internalize them before opening
 
 ---
 
+## Contributor roles & the issue/PR workflow
+
+### Community help vs. maintainer decisions
+
+Community members may help triage issues, answer setup questions, test fixes, or point to existing
+documentation — that participation is welcome and valuable. Unless explicitly stated by the
+repository maintainer, those replies are **community help, not official maintainer decisions**.
+Official project decisions, release calls, security ownership, and merge decisions remain with the
+maintainer.
+
+### How issues and PRs are handled here
+
+NOOP runs a **lightweight, maintainer-judgment workflow**, not a strict issue-first gate. Concretely,
+that means:
+
+- There are no dedicated triage/approval labels (e.g. `needs-triage`, `confirmed-bug`,
+  `approved-feature`, `approved-enhancement`, `needs-review`) and no requirement that a PR link a
+  pre-approved issue via `Closes`/`Fixes`/`Resolves #N` before work can start.
+- Issues and PRs are reviewed and merged at the maintainer's discretion, weighed against the ground
+  rules and safety contracts in this document, rather than moved through a formal multi-stage gate.
+- A PR opened without a matching issue, or an issue without a triage label, is **not** by itself a
+  process violation in this repo. Contributors and any external review or automated check (including
+  strict-gate-style audits) should not treat the absence of gate labels as a contribution failure —
+  it reflects how this project currently runs, not an oversight.
+
+This is a deliberate choice for a small, anonymous, offline project; it may change as the project
+grows, in which case this section and the issue/PR templates will be updated together. Until then,
+opening an issue first to coordinate on anything non-trivial (as this guide recommends throughout) is
+still the best way to avoid wasted work — it's just not an enforced gate.
+
+---
+
 ## Repository layout
 
 The codebase is split into reusable, cross-platform Swift packages plus a thin platform-specific app
 layer. The **macOS app is the reference implementation**; **Android ships as a full app** under
 `android/`, and **iOS was folded into `main` in v1.94** and is a **build-from-source-only target**
-(`NOOPiOS`, a headless HealthKit sync agent) — no App Store/TestFlight, to keep the project anonymous
-(see [`IOS.md`](IOS.md)). All reuse the same packages where they can.
+(`NOOPiOS` / `NOOPiOSWidgets`) — no App Store/TestFlight, to keep the project anonymous (see
+[`IOS.md`](IOS.md)). All reuse the same packages where they can.
 
 ```
 Strand/
@@ -572,16 +605,15 @@ Contributions toward these are welcome — open an issue to coordinate first.
   [Releases](https://github.com/ryanbr/noop/releases). Continued real-hardware testing across more devices is always welcome
   (an emulator can't reach a physical strap).
 - **iOS (build-from-source target on `main`).** iOS was folded into `main` in v1.94 as a first-class
-  build-from-source target — the `NOOPiOS` scheme, a **headless HealthKit sync agent** (pair a band,
-  sync in the background, write computed metrics to Apple Health), built against current code in
-  Xcode, with CI compiling both macOS and iOS on every change. It is **build-it-yourself only,
-  intentionally not shipped:** iOS has no anonymous distribution path (the App Store and TestFlight
-  both require a real Apple Developer identity), which is at odds with NOOP staying anonymous, so there
-  are no pre-built downloads. Every package declares `.iOS(.v16)` and guards UI-framework code with
-  `#if canImport(UIKit)/AppKit`, so the shared core and analytics run unmodified — results match
-  macOS. It is newer and less battle-tested than macOS/Android (live BLE on a real iPhone isn't fully
-  validated yet), so on-hardware testing is especially welcome; [`IOS.md`](IOS.md) is the detailed
-  guide.
+  build-from-source target — the `NOOPiOS` and `NOOPiOSWidgets` schemes (app target plus widgets, a
+  Live Activity, and HealthKit), built against current code in Xcode, with CI compiling both macOS and
+  iOS on every change. It is **build-it-yourself only, intentionally not shipped:** iOS has no
+  anonymous distribution path (the App Store and TestFlight both require a real Apple Developer
+  identity), which is at odds with NOOP staying anonymous, so there are no pre-built downloads. Every
+  package declares `.iOS(.v16)` and guards UI-framework code with `#if canImport(UIKit)/AppKit`, so
+  the shared core and analytics run unmodified — results match macOS. It is newer and less
+  battle-tested than macOS/Android (live BLE on a real iPhone isn't fully validated yet), so
+  on-hardware testing is especially welcome; [`IOS.md`](IOS.md) is the detailed guide.
 
 ### Deferred ideas
 
