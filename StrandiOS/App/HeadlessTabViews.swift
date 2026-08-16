@@ -376,12 +376,59 @@ private struct DevicesList: View {
 /// The Settings tab — deliberately thin: appearance plus an About block. Full app settings were part
 /// of the stripped analytics UI (Screens/SettingsView), out of scope for the headless agent.
 struct SettingsTab: View {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var behavior: BehaviorStore
     @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
 
     private var appVersion: String {
         let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         return "\(v) (\(b))"
+    }
+
+    /// Calendar weekday numbers laid out Monday-first (Mon…Sun → 2,3,4,5,6,7,1), matching the alarm UI.
+    private static let weekdayOrder = [2, 3, 4, 5, 6, 7, 1]
+    private static let weekdayShorts = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+    private static func daySelected(_ dow: Int, in days: Set<Int>) -> Bool { days.isEmpty || days.contains(dow) }
+
+    /// Toggle one weekday, normalising "every day" at both ends so the empty set always means every day.
+    private static func toggledDay(_ dow: Int, in days: Set<Int>) -> Set<Int> {
+        var next: Set<Int>
+        if days.isEmpty {
+            next = Set(1...7)
+            next.remove(dow)
+        } else if days.contains(dow) {
+            next = days
+            next.remove(dow)
+        } else {
+            next = days
+            next.insert(dow)
+        }
+        return next.count == 7 ? [] : next
+    }
+
+    private static func weekdaySummary(_ days: Set<Int>) -> String {
+        if days.isEmpty || days.count == 7 { return "Every day" }
+        if days == Set(2...6) { return "Weekdays" }
+        if days == Set([1, 7]) { return "Weekends" }
+        return weekdayOrder.filter { days.contains($0) }.map { weekdayShorts[$0 - 1] }.joined(separator: ", ")
+    }
+
+    /// Bridges the phone buzz alarm's minutes-since-midnight store value to a DatePicker's Date.
+    private var buzzTimeBinding: Binding<Date> {
+        Binding(
+            get: {
+                var c = DateComponents()
+                c.hour = behavior.phoneBuzzAlarmMinutes / 60
+                c.minute = behavior.phoneBuzzAlarmMinutes % 60
+                return Calendar.current.date(from: c) ?? Date()
+            },
+            set: { date in
+                let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+                behavior.phoneBuzzAlarmMinutes = (c.hour ?? 7) * 60 + (c.minute ?? 0)
+            }
+        )
     }
 
     var body: some View {
@@ -395,6 +442,7 @@ struct SettingsTab: View {
                         }
                     }
                 }
+                alarmSection
                 Section("About") {
                     LabeledContent("Version", value: appVersion)
                     LabeledContent("Sync agent", value: "Headless iOS build")
@@ -403,6 +451,46 @@ struct SettingsTab: View {
             .listStyle(.insetGrouped)
             .navigationTitle("Settings")
         }
+    }
+
+    /// The phone buzz alarm (fork): NOOP itself sends the confirmed strap-buzz command at the set time,
+    /// independent of the strap's firmware alarm register. The app is usually alive overnight as the
+    /// sync agent, so the in-process timer fires; a repeating backup notification covers the rest.
+    @ViewBuilder private var alarmSection: some View {
+        Section {
+            Toggle(isOn: $behavior.phoneBuzzAlarmEnabled) {
+                Label("Buzz my strap from the phone", systemImage: "iphone.radiowaves.left.and.right")
+            }
+            if behavior.phoneBuzzAlarmEnabled {
+                DatePicker("Buzz at", selection: buzzTimeBinding, displayedComponents: .hourAndMinute)
+                HStack(spacing: 8) {
+                    ForEach(Self.weekdayOrder, id: \.self) { dow in
+                        let selected = Self.daySelected(dow, in: behavior.phoneBuzzAlarmWeekdays)
+                        Text(String(Self.weekdayShorts[dow - 1].prefix(1)))
+                            .font(.caption)
+                            .foregroundStyle(selected ? StrandPalette.surfaceBase : StrandPalette.textSecondary)
+                            .frame(width: 30, height: 30)
+                            .background(selected ? StrandPalette.accent : StrandPalette.surfaceInset, in: Circle())
+                            .contentShape(Circle())
+                            .onTapGesture {
+                                behavior.phoneBuzzAlarmWeekdays = Self.toggledDay(dow, in: behavior.phoneBuzzAlarmWeekdays)
+                            }
+                    }
+                }
+                Text(Self.weekdaySummary(behavior.phoneBuzzAlarmWeekdays))
+                    .font(.caption)
+                    .foregroundStyle(StrandPalette.textTertiary)
+            }
+        } header: {
+            Text("Alarms")
+        } footer: {
+            Text(behavior.phoneBuzzAlarmEnabled
+                 ? "At the time you set, NOOP sends the confirmed strap-buzz command while it's running, and a backup notification at the same time for when it isn't. The strap must be connected at the moment of the buzz (or within half an hour after)."
+                 : "Have NOOP buzz your strap from the phone at a time you set — no strap firmware alarm involved.")
+        }
+        .onChange(of: behavior.phoneBuzzAlarmEnabled) { _ in model.applyPhoneBuzzAlarm() }
+        .onChange(of: behavior.phoneBuzzAlarmMinutes) { _ in model.applyPhoneBuzzAlarm() }
+        .onChange(of: behavior.phoneBuzzAlarmWeekdays) { _ in model.applyPhoneBuzzAlarm() }
     }
 }
 #endif

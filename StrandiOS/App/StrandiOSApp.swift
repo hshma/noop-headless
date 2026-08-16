@@ -57,6 +57,7 @@ struct StrandiOSApp: App {
                 .environmentObject(model.live)
                 .environmentObject(model.repo)
                 .environmentObject(model.profile)
+                .environmentObject(model.behavior)
                 .environmentObject(health)
                 .preferredColorScheme(AppearanceMode.resolve(appearanceRaw).colorScheme)
                 .environment(\.locale, AppLanguage.activeLocale)
@@ -96,6 +97,9 @@ struct StrandiOSApp: App {
                 // Re-arm the strap's smart alarm on foreground: the firmware alarm is a single instant
                 // and iOS can't re-arm it while suspended, so it would otherwise fire once and stop.
                 model.applySmartAlarm()
+                // Same re-arm for the phone buzz alarm: re-poise the in-process timer at the next fire
+                // after a suspension, and flush any missed buzz still inside the grace window.
+                model.applyPhoneBuzzAlarm()
                 // #267: pull a reasonably fresh sync on open rather than waiting for the 900s periodic
                 // timer or an incidental reconnect. Floored at 90s and never clock/empty-streak-suppressed
                 // (BackfillPolicy.shouldRun's .foreground case), so this is a safe no-op on rapid re-opens.

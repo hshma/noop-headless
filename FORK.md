@@ -63,7 +63,7 @@ normal `git merge` (see §7) — no special flag needed.
 
 ## 3. Deliberate divergences from upstream `main`
 
-`git diff main local` lists 63 files. Grouped by concern, the local-only decisions are:
+`git diff main local` lists 65 files. Grouped by concern, the local-only decisions are:
 
 ### 3.1 Headless shell removed (not present in `local`)
 - `NOOPWatch/` (whole watch app)
@@ -164,6 +164,42 @@ On a merge, `AppModel.swift` is **upstream base + two headless patches** (do not
 > Note: `StrandiOS/App/AppModel+iOS.swift`, `ShortcutExportSettingsView.swift`,
 > `SiriShortcutsSettingsView.swift`, `StrandiOS/System/HomeScreenQuickActions.swift` are **not** in
 > the diff — they are identical to upstream and need no special handling.
+
+### 3.9 Phone buzz alarm (fork feature; both platforms' app targets)
+A strap-buzz alarm fired **from the phone** rather than the strap's firmware alarm register. NOOP
+itself sends the validated one-shot buzz command (`BLEManager.buzzStrapOnce()`, acked `patternId=2`
+`[2,3,0,0,0]`) at a user-set minute-of-day + weekday set (empty = every day), reusing the smart alarm's
+pure next-fire math (`nextSmartAlarmDate`) and its OS-backup-notification pattern
+(`scheduleDailyBackupNotification(identifierBase:title:body:minutes:weekdays:log:)`). Rationale: the
+firmware alarm packet never reliably fired, so the fork buzzes the strap directly on a link it owns.
+
+- `Strand/Data/BehaviorStore.swift`: `phoneBuzzAlarmEnabled` / `phoneBuzzAlarmMinutes` (default
+  `7*60`) / `phoneBuzzAlarmWeekdays` (`Set<Int>`, empty = every day), persisted under
+  `K.phoneBuzzOn` / `K.phoneBuzzTime` / `K.phoneBuzzWeekdays` (`behavior.phoneBuzz*`).
+- `Strand/App/AppModel.swift`: `phoneBuzzAlarmTimer` (in-process single-fire `Timer` on
+  `RunLoop.main` `.common` mode, re-poise after each fire), `phoneBuzzAlarmPendingFireAt`,
+  `applyPhoneBuzzAlarm()` (arm/re-arm/disarm + pending-miss flush on `connectSettled`),
+  `firePhoneBuzzAlarm(scheduled:)` with a **30-minute grace** (`phoneBuzzAlarmGraceSeconds`) —
+  a fire that resumed too late is dropped, not buzzed hours late; a fire while the strap was away
+  latches a pending miss flushed on the next connect inside the window. Arms itself in `init`
+  (line ~343) and on every `connectSettled` (~334); never touches the firmware alarm register.
+- `Strand/Screens/SmartAlarmView.swift` (macOS surface, `"Screens"` is excluded from the `NOOPiOS`
+  target — see the `project.yml` note in §3.6): `phoneBuzzAlarmCard` + `phoneBuzzTimeBinding`
+  (minutes-since-midnight ↔ `DatePicker` bridge) + `weekdayPicker(for:)`. Footer copy states the
+  honest limits (fires while NOOP is running; strap must be connected at buzz time or within the
+  half-hour grace).
+- `StrandiOS/App/HeadlessTabViews.swift` (iOS surface — the fork duplicated the control set here
+  because `SmartAlarmView` is macOS-only in this build): Alarms `Section` in `SettingsTab` with a
+  toggle, a compact `DatePicker`, Monday-first weekday chips, summary + honest footer, and
+  `.onChange(of:)` → `model.applyPhoneBuzzAlarm()`. `SettingsTab` reads `BehaviorStore` from the
+  environment.
+- `StrandiOS/App/StrandiOSApp.swift`: injects `.environmentObject(model.behavior)` and re-arms
+  `model.applyPhoneBuzzAlarm()` in the `scenePhase == .active` handler (beside the smart alarm), so a
+  suspension can't permanently lose the timer.
+
+No schema/`.noopbak` change; no Android twin needed (it is an iOS-headless fork feature using an
+iOS/macOS app-path buzz — if Android ever mirrors it, reuse the same beat + graceful-window
+semantics).
 
 ---
 
@@ -307,9 +343,13 @@ Whenever upstream tags a new release, bring it into `local`:
      types in `Strand/Screens/*`. Search for them and de-inline to the shared `Strand/System/*` /
      `Strand/Data/*` files (bodies must stay identical to the inline originals). Watch for duplicate
      symbol / "invalid redeclaration" / "ambiguous type" build errors — they are the signal.
-   - **AppModel**: confirm `WidgetSnapshot.publish` was not re-added to `refreshAfterCompletedBackfill`
-     and `CoupledView` is still macOS-gated (a reintroduction breaks the iOS build with
-     "type 'AppModel' has no member 'polarDebugLoggingKey'" or "cannot find 'CoupledView'").
+- **AppModel**: confirm `WidgetSnapshot.publish` was not re-added to `refreshAfterCompletedBackfill`
+      and `CoupledView` is still macOS-gated (a reintroduction breaks the iOS build with
+      "type 'AppModel' has no member 'polarDebugLoggingKey'" or "cannot find 'CoupledView'").
+    - **Phone buzz alarm (§3.9)**: re-apply the `BehaviorStore` trio, the `AppModel` timer/grace/pending
+      machinery, the SmartAlarmView card (macOS), the HeadlessTabViews Alarms section (iOS), and the
+      `StrandiOSApp` `model.behavior` injection + scenePhase re-arm. Watch for upstream having
+      refactored `nextSmartAlarmDate` or the backup-notification helpers — the fork delegates to both.
    - **project.yml**: confirm the headless target set survived (no APP_GROUP_ID / widget / watch /
      LiveActivity / StrandiOSShared) and `StrandTests` still excludes `WidgetSnapshotTests.swift`.
    - **HealthKitBridge**: confirm the `wake − 30 min` vitals offset is intact (noon remains the

@@ -195,6 +195,13 @@ final class AppModel: ObservableObject {
     private var readSpineCancellable: AnyCancellable?
     /// Daily re-arm timer for the single-instant firmware smart alarm (see scheduleDailySmartAlarmRearm).
     private var smartAlarmRearmTimer: Timer?
+    /// Phone buzz alarm (fork): one single-fire Timer poised at the NEXT alarm instant, re-poised after
+    /// each fire so the alarm recurs each enabled day while the app is running.
+    private var phoneBuzzAlarmTimer: Timer?
+    /// When the phone buzz-alarm time arrived but the strap wasn't connected. A connect inside the
+    /// grace window (via `applyPhoneBuzzAlarm` on connectSettled) can still fire the buzz; cleared on
+    /// any successful fire or reschedule.
+    private var phoneBuzzAlarmPendingFireAt: Date?
 
     init() {
         let live = LiveState()
@@ -317,14 +324,23 @@ final class AppModel: ObservableObject {
         // `disarmPending` latches exactly that dropped write, so this stays a no-op for the many users who
         // never armed one (re-running unconditionally would put a DISABLE_ALARM on every connect).
         live.$connectSettled.dropFirst().sink { [weak self] _ in
-            guard let self, self.behavior.smartAlarmEnabled || self.ble.disarmPending else { return }
-            self.applySmartAlarm()
+            guard let self else { return }
+            if self.behavior.smartAlarmEnabled || self.ble.disarmPending {
+                self.applySmartAlarm()
+            }
+            // Phone buzz alarm (fork): a strap that (re)bonds shortly AFTER the alarm time still can take
+            // the buzz, so re-apply on every settled connect to flush a pending fire + re-poise the timer.
+            // Self-gated on phoneBuzzAlarmEnabled inside.
+            self.applyPhoneBuzzAlarm()
         }.store(in: &hrCancellables)
         // The firmware alarm is a single absolute instant with no recurrence, and was re-armed ONLY on
         // a (re)bond or a settings change. A strap that stays continuously bonded (a Mac in range) would
         // fire once and never re-arm , silent from day two. Re-arm daily so an always-on session keeps
         // waking the user.
         scheduleDailySmartAlarmRearm()
+        // The phone buzz alarm (fork) arms its own in-process timer, which also needs re-poising across
+        // a fresh launch. No-op when disabled.
+        applyPhoneBuzzAlarm()
         // Re-apply "Continuous HRV capture" on every (re)bond: if on, the strap should hold the dense
         // realtime stream armed even with no Live screen open, so it banks beat-to-beat R-R 24/7 for
         // better overnight HRV/recovery/sleep. The BLE reconciler arms it on the off→on edge; pushing it
@@ -1192,42 +1208,31 @@ final class AppModel: ObservableObject {
     /// and never stacks. Kept separate from "smart-alarm-wake" (the strap-confirmed mirror) so the two
     /// never collide.
     private static let smartAlarmBackupId = "smart-alarm-wake-backup"
-    private static var smartAlarmBackupIds: [String] {
-        [smartAlarmBackupId] + (1...7).map { "\(smartAlarmBackupId)-d\($0)" }
-    }
 
-    /// Schedule a BEST-EFFORT repeating daily backup wake notification for the smart alarm (#4 + #6).
-    ///
-    /// The strap firmware alarm is one absolute instant and the mirror in `postSmartAlarm` only posts
-    /// AFTER the strap reports it fired, so if the buzz fails or the phone is suspended past day one there
-    /// was previously no OS-level wake at all. This adds a repeating `UNCalendarNotificationTrigger` that
-    /// "lives in the notification center, not our process" (the WindDownNudge idiom), so it survives
-    /// relaunch and keeps firing each chosen morning even with the app killed.
+    /// Schedule a BEST-EFFORT repeating daily backup notification for an alarm type — the smart alarm
+    /// and the fork's phone buzz alarm share this one implementation so both get the same suspend-/
+    /// relaunch-proof `UNCalendarNotificationTrigger` path. `identifierBase` seeds the request ids so
+    /// each alarm type replaces its own and never touches another's.
     ///
     /// HONEST: this is NOT a guaranteed loud alarm. A sideloaded build has no critical-alert entitlement,
     /// so iOS Focus / silent mode can still suppress the sound. The UI copy says to keep a real backup.
     ///
-    /// Gated on the ALARM being enabled (its sole caller `applySmartAlarm()` already enforces that) plus
-    /// notification permission — NOT the wrist-alerts master (#34): a wake backup must not depend on the
-    /// unrelated HR/strain-alerts switch. When permission is undetermined the user is prompted here (they
-    /// just enabled the alarm) and scheduled on grant, so the FIRST night is covered. Always removes the
-    /// prior set first, so a re-arm replaces rather than stacks. `weekdays` empty = every day (single daily
-    /// trigger); a non-empty set fans out to one weekday-pinned trigger per selected day. No-op on macOS.
-    /// `log` (optional): strap-log sink for the not-authorized bail (#401 close-out) — a silent no-op left a
-    /// user whose backup never fired with nothing in the log. The caller wraps the sink in a main-actor hop
-    /// (the auth check completes off-main). Diagnostic only.
-    static func scheduleSmartAlarmBackupNotification(minutes: Int, weekdays: Set<Int>,
-                                                     log: ((String) -> Void)? = nil) {
+    /// Gated on the caller's alarm being enabled (each caller's apply-path already enforces that) plus
+    /// notification permission — NOT the wrist-alerts master (#34). When permission is undetermined the
+    /// user is prompted here and scheduled on grant, so the FIRST night is covered. Always removes the
+    /// prior set first, so a re-arm replaces rather than stacks. `weekdays` empty = every day (single
+    /// daily trigger); a non-empty set fans out to one weekday-pinned trigger per selected day. No-op on
+    /// macOS. `log` (optional): strap-log sink for the not-authorized bail (#401) — the caller wraps it
+    /// in a main-actor hop (the auth check completes off-main). Diagnostic only.
+    static func scheduleDailyBackupNotification(identifierBase: String, title: String, body: String,
+                                                minutes: Int, weekdays: Set<Int>,
+                                                log: ((String) -> Void)? = nil) {
         #if os(iOS)
         let center = UNUserNotificationCenter.current()
-        // Always clear BOTH the single and the per-day ids so switching modes (or editing the weekday set)
-        // never leaves an orphaned trigger or double-fires.
-        center.removePendingNotificationRequests(withIdentifiers: smartAlarmBackupIds)
-        // #34: the backup follows THE ALARM, not the wrist-alerts master. This is only reached from
-        // applySmartAlarm() with the alarm enabled, so the alarm being on IS the correct gate — a user who
-        // sets a smart alarm but never turned on the separate wrist HR/strain alerts must still get a backup
-        // wake. The old `notif.masterEnabled` guard suppressed it for exactly those users, so a strap that
-        // couldn't arm left them with nothing.
+        // Always clear BOTH the single and the per-day ids so switching modes (or editing the weekday
+        // set) never leaves an orphaned trigger or double-fires.
+        let ids = [identifierBase] + (1...7).map { "\(identifierBase)-d\($0)" }
+        center.removePendingNotificationRequests(withIdentifiers: ids)
         let valid = weekdays.filter { (1...7).contains($0) }
         // A non-empty selection that filters to nothing (only out-of-range numbers) has no day to fire on.
         if !weekdays.isEmpty && valid.isEmpty { return }
@@ -1236,8 +1241,8 @@ final class AppModel: ObservableObject {
         // paths schedule identically.
         func addRequests() {
             let content = UNMutableNotificationContent()
-            content.title = String(localized: "Smart alarm")
-            content.body = String(localized: "Backup wake: your smart alarm time is here.")
+            content.title = title
+            content.body = body
             content.sound = .default
             let hour = minutes / 60
             let minute = minutes % 60
@@ -1246,7 +1251,7 @@ final class AppModel: ObservableObject {
                 comps.hour = hour
                 comps.minute = minute
                 let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
-                center.add(UNNotificationRequest(identifier: smartAlarmBackupId, content: content, trigger: trigger))
+                center.add(UNNotificationRequest(identifier: identifierBase, content: content, trigger: trigger))
             } else {
                 for weekday in valid {
                     var comps = DateComponents()
@@ -1254,7 +1259,7 @@ final class AppModel: ObservableObject {
                     comps.hour = hour
                     comps.minute = minute
                     let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
-                    center.add(UNNotificationRequest(identifier: "\(smartAlarmBackupId)-d\(weekday)",
+                    center.add(UNNotificationRequest(identifier: "\(identifierBase)-d\(weekday)",
                                                      content: content, trigger: trigger))
                 }
             }
@@ -1270,21 +1275,58 @@ final class AppModel: ObservableObject {
                 // so the FIRST night is covered rather than only after some later re-arm.
                 center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
                     if granted { addRequests() }
-                    else { log?("Smart alarm: backup notification NOT scheduled (notification permission denied)") }
+                    else { log?("\(title): backup notification NOT scheduled (notification permission denied)") }
                 }
             default:
-                log?("Smart alarm: backup notification NOT scheduled (notifications not authorized)")
+                log?("\(title): backup notification NOT scheduled (notifications not authorized)")
             }
         }
         #endif
     }
 
-    /// Cancel the smart-alarm backup wake notification(s). Called on disarm. No-op on macOS.
-    static func cancelSmartAlarmBackupNotification() {
+    /// Cancel one alarm type's repeating backup notification(s), the inverse of
+    /// `scheduleDailyBackupNotification`. Called on disarm. No-op on macOS.
+    static func cancelDailyBackupNotification(identifierBase: String) {
         #if os(iOS)
         UNUserNotificationCenter.current()
-            .removePendingNotificationRequests(withIdentifiers: smartAlarmBackupIds)
+            .removePendingNotificationRequests(withIdentifiers: [identifierBase] + (1...7).map { "\(identifierBase)-d\($0)" })
         #endif
+    }
+
+    /// Schedule the smart-alarm's repeating backup wake notification (#4 + #6). Behaviour preserved;
+    /// delegated to the shared `scheduleDailyBackupNotification` so the fork's phone buzz alarm uses the
+    /// identical path.
+    static func scheduleSmartAlarmBackupNotification(minutes: Int, weekdays: Set<Int>,
+                                                     log: ((String) -> Void)? = nil) {
+        scheduleDailyBackupNotification(identifierBase: smartAlarmBackupId,
+                                        title: String(localized: "Smart alarm"),
+                                        body: String(localized: "Backup wake: your smart alarm time is here."),
+                                        minutes: minutes, weekdays: weekdays, log: log)
+    }
+
+    /// Cancel the smart-alarm backup wake notification(s). Called on disarm. No-op on macOS.
+    static func cancelSmartAlarmBackupNotification() {
+        cancelDailyBackupNotification(identifierBase: smartAlarmBackupId)
+    }
+
+    /// Stable identifier base for the phone buzz alarm's repeating backup notification (fork).
+    /// Mirrors the smart alarm's scheme: every day = base id; per-weekday = "-d<weekday>".
+    private static let phoneBuzzAlarmBackupId = "phone-buzz-alarm-backup"
+
+    /// Schedule the phone buzz alarm's repeating backup notification: an OS-level cue at the buzz time
+    /// so a user still gets a wake when the app was suspended (no in-process timer can fire then) or the
+    /// strap was off. Same suspend/relaunch-proof trigger + same gate rules as the smart alarm's backup.
+    static func schedulePhoneBuzzAlarmBackupNotification(minutes: Int, weekdays: Set<Int>,
+                                                         log: ((String) -> Void)? = nil) {
+        scheduleDailyBackupNotification(identifierBase: phoneBuzzAlarmBackupId,
+                                        title: String(localized: "Phone buzz alarm"),
+                                        body: String(localized: "Backup: your phone buzz alarm time is here."),
+                                        minutes: minutes, weekdays: weekdays, log: log)
+    }
+
+    /// Cancel the phone buzz alarm's repeating backup notification(s). Called on disable. No-op on macOS.
+    static func cancelPhoneBuzzAlarmBackupNotification() {
+        cancelDailyBackupNotification(identifierBase: phoneBuzzAlarmBackupId)
     }
 
     /// Arm (or clear) the strap's firmware alarm from the smart-alarm settings. The firmware alarm
@@ -1365,6 +1407,89 @@ final class AppModel: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common)
         smartAlarmRearmTimer = timer
+    }
+
+    // MARK: - Phone buzz alarm (fork: buzz the strap FROM the phone at a set time)
+    //
+    // The upstream smart alarm arms the strap's FIRMWARE alarm over BLE, so the strap buzzes on its own
+    // even with the phone asleep. Where that packet never reliably took, nothing fires. This is the
+    // phone-driven twin: at the configured time the app itself sends the SAME confirmed one-shot buzz
+    // `BLEManager.buzzStrapOnce()` uses (patternId=2 + runAlarm, both acknowledged writes remapped for
+    // 5/MG) — the path that demonstrably vibrates a bonded strap on request. It fires only while the
+    // app is running (a BLE central stays alive in the background overnight), and is backed by a
+    // repeating OS-level notification for the times the app is suspended or the strap is off, so a
+    // missed buzz still cues the user honestly.
+
+    /// How late a buzz-alarm fire may land before it's dropped instead of buzzing. A suspended app
+    /// coalesces pending timers and fires them on resume; a 07:00 alarm must not buzz the strap at
+    /// 10:00 because the phone was off.
+    private static let phoneBuzzAlarmGraceSeconds: TimeInterval = 30 * 60
+
+    /// (Re)arm the phone buzz alarm from its settings: re-poise the in-process timer at the next fire
+    /// instant + rebuild the OS backup trigger, or clear both when disabled. Also flushes a buzz that
+    /// was PENDING when the strap was disconnected (its sole caller on connectSettled). Idempotent —
+    /// called from init, on connect-settle, on foreground and from the UI.
+    func applyPhoneBuzzAlarm() {
+        guard behavior.phoneBuzzAlarmEnabled else {
+            phoneBuzzAlarmTimer?.invalidate()
+            phoneBuzzAlarmTimer = nil
+            Self.cancelPhoneBuzzAlarmBackupNotification()
+            return
+        }
+        schedulePhoneBuzzAlarm()
+        Self.schedulePhoneBuzzAlarmBackupNotification(minutes: behavior.phoneBuzzAlarmMinutes,
+                                                      weekdays: behavior.phoneBuzzAlarmWeekdays,
+                                                      log: { [weak self] line in
+                                                          Task { @MainActor in self?.live.append(log: line) }
+                                                      })
+        // A connect just (re)settled: if the alarm time passed while the strap was away and we're still
+        // inside the grace window, fire the buzz now that a bond-backed link exists.
+        if let pending = phoneBuzzAlarmPendingFireAt,
+           Date().timeIntervalSince(pending) <= Self.phoneBuzzAlarmGraceSeconds,
+           canBuzz {
+            phoneBuzzAlarmPendingFireAt = nil
+            live.append(log: "Phone buzz alarm: strap connected — firing the missed buzz")
+            ble.buzzStrapOnce()
+        }
+    }
+
+    /// Poise the in-process single-fire Timer at the NEXT buzz-alarm instant, reusing the smart alarm's
+    /// pure next-date math (same weekday convention: empty = every day). Re-run after every fire so the
+    /// alarm recurs each enabled day without a manual re-arm. No-op when disabled or when no weekday
+    /// matches.
+    private func schedulePhoneBuzzAlarm() {
+        phoneBuzzAlarmTimer?.invalidate()
+        phoneBuzzAlarmTimer = nil
+        guard behavior.phoneBuzzAlarmEnabled,
+              let next = Self.nextSmartAlarmDate(minutes: behavior.phoneBuzzAlarmMinutes,
+                                                 weekdays: behavior.phoneBuzzAlarmWeekdays) else { return }
+        let timer = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.firePhoneBuzzAlarm(scheduled: next) }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        phoneBuzzAlarmTimer = timer
+    }
+
+    /// Fire the phone buzz alarm at (or just after) its scheduled instant. Buzzes the strap when a
+    /// bonded link exists; otherwise latches the miss for a connect-time retry inside the grace window.
+    /// Drops a fire that resumed far too late (a coalesced timer after suspension must not buzz hours
+    /// after the alarm). Always re-arms for the next enabled day.
+    private func firePhoneBuzzAlarm(scheduled: Date) {
+        phoneBuzzAlarmPendingFireAt = nil
+        let lateBy = Date().timeIntervalSince(scheduled)
+        guard lateBy <= Self.phoneBuzzAlarmGraceSeconds else {
+            live.append(log: "Phone buzz alarm: skipped a fire \(Int(lateBy / 60)) min late (outside the grace window)")
+            applyPhoneBuzzAlarm()
+            return
+        }
+        if canBuzz {
+            live.append(log: "Phone buzz alarm: buzzing the strap")
+            ble.buzzStrapOnce()
+        } else {
+            phoneBuzzAlarmPendingFireAt = scheduled
+            live.append(log: "Phone buzz alarm: strap not connected at alarm time — will fire on the next connect if within the grace window")
+        }
+        applyPhoneBuzzAlarm()
     }
 
     // MARK: - Physical inputs / wear automation

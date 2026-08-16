@@ -50,6 +50,7 @@ struct SmartAlarmView: View {
             VStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
                 windowHero
                 strapAlarmCard
+                phoneBuzzAlarmCard   // fork: the app buzzes the strap FROM the phone at the set time
                 strapRejectedCard   // #34: only shows when the strap keeps refusing the alarm
                 honestyCard
                 windDownCard
@@ -251,6 +252,87 @@ struct SmartAlarmView: View {
         }
     }
 
+    // MARK: - Phone buzz alarm (fork: the app buzzes the strap FROM the phone at a set time)
+
+    /// The phone-driven buzz alarm. Unlike the strap wake-alarm above (which arms the strap's FIRMWARE
+    /// alarm so it fires even with the phone asleep/NOOP closed), this fires WHILE the app is running:
+    /// at the set time the app itself sends the confirmed one-shot strap buzz (`BLEManager.buzzStrapOnce`
+    /// — the same acked patternId=2 + runAlarm sequence the Live "Buzz strap" button uses), the channel
+    /// that demonstrably vibrates a bonded strap on every strap generation that reacts to the buzz,
+    /// independent of whether the firmware alarm-register packet ever took. On a WHOOP 5/MG it works
+    /// without Experimental mode, unlike the firmware arm.
+    private var phoneBuzzAlarmCard: some View {
+        StrandCard(padding: 20, tint: behavior.phoneBuzzAlarmEnabled ? StrandPalette.accent : nil) {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("From your phone").strandOverline()
+                    HStack(spacing: 10) {
+                        Image(systemName: "iphone.radiowaves.left.and.right")
+                            .foregroundStyle(StrandPalette.accent)
+                            .accessibilityHidden(true)
+                        Text("Phone buzz alarm")
+                            .font(StrandFont.title2)
+                            .foregroundStyle(StrandPalette.textPrimary)
+                    }
+                }
+
+                HStack(alignment: .center, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Buzz my strap from the phone")
+                            .font(StrandFont.body)
+                            .foregroundStyle(StrandPalette.textPrimary)
+                        Text("At the time you set, NOOP sends the confirmed strap-buzz command from here while it's running — the same buzz the strap answers on request. This doesn't need the strap's firmware alarm, so it works even where the alarm packet above never took.")
+                            .font(StrandFont.footnote)
+                            .foregroundStyle(StrandPalette.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $behavior.phoneBuzzAlarmEnabled)
+                        .labelsHidden().toggleStyle(.switch).tint(StrandPalette.accent)
+                        .accessibilityLabel("Buzz my strap from the phone")
+                }
+                .frame(minHeight: 42)
+
+                if behavior.phoneBuzzAlarmEnabled {
+                    Divider().overlay(StrandPalette.hairline)
+                    HStack {
+                        Text("Buzz at").font(StrandFont.body).foregroundStyle(StrandPalette.textPrimary)
+                        Spacer()
+                        DatePicker("", selection: phoneBuzzTimeBinding, displayedComponents: .hourAndMinute)
+                            .labelsHidden().datePickerStyle(.compact)
+                            .accessibilityLabel("Phone buzz alarm time")
+                    }
+                    .frame(minHeight: 42)
+                    Divider().overlay(StrandPalette.hairline)
+                    weekdayPicker(for: $behavior.phoneBuzzAlarmWeekdays)
+                    Text("Honest limits: it fires only while NOOP is running (the app is usually alive overnight as your connected strap's sync agent), and we schedule a backup notification at the same time for the moments it isn't. The strap must be connected at the moment of the buzz, or within half an hour after.")
+                        .font(StrandFont.footnote)
+                        .foregroundStyle(StrandPalette.textTertiary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .onChangeCompat(of: behavior.phoneBuzzAlarmEnabled) { _ in model.applyPhoneBuzzAlarm() }
+            .onChangeCompat(of: behavior.phoneBuzzAlarmMinutes) { _ in model.applyPhoneBuzzAlarm() }
+            .onChangeCompat(of: behavior.phoneBuzzAlarmWeekdays) { _ in model.applyPhoneBuzzAlarm() }
+        }
+    }
+
+    /// Bridges the phone buzz alarm's minutes-since-midnight store to a DatePicker's Date.
+    private var phoneBuzzTimeBinding: Binding<Date> {
+        Binding(
+            get: {
+                var c = DateComponents()
+                c.hour = behavior.phoneBuzzAlarmMinutes / 60
+                c.minute = behavior.phoneBuzzAlarmMinutes % 60
+                return Calendar.current.date(from: c) ?? Date()
+            },
+            set: { date in
+                let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+                behavior.phoneBuzzAlarmMinutes = (c.hour ?? 7) * 60 + (c.minute ?? 0)
+            }
+        )
+    }
+
     private var windDownCard: some View {
         // Rest-tinted when armed so the active state reads in the sleep world; neutral when off.
         StrandCard(padding: 20, tint: windDownOn ? StrandPalette.restColor : nil) {
@@ -444,22 +526,28 @@ struct SmartAlarmView: View {
     // MARK: - Strap alarm weekday picker (#766, moved here from Automations, behaviour intact)
 
     private var alarmWeekdayPicker: some View {
+        weekdayPicker(for: $behavior.smartAlarmWeekdays)
+    }
+
+    /// Fleet the one-weekday-chip row over any weekdays binding, so the strap alarm and the fork's phone
+    /// buzz alarm share identical day-selection UI and rules.
+    private func weekdayPicker(for days: Binding<Set<Int>>) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 ForEach(Self.weekdayOrder, id: \.self) { dow in
-                    let selected = Self.alarmWeekdayIsSelected(dow, in: behavior.smartAlarmWeekdays)
+                    let selected = Self.alarmWeekdayIsSelected(dow, in: days.wrappedValue)
                     Text(Self.alarmWeekdayInitial(dow))
                         .font(StrandFont.caption)
                         .foregroundStyle(selected ? StrandPalette.surfaceBase : StrandPalette.textSecondary)
                         .frame(width: 30, height: 30)
                         .background(selected ? StrandPalette.accent : StrandPalette.surfaceInset, in: Circle())
                         .contentShape(Circle())
-                        .onTapGesture { behavior.smartAlarmWeekdays = Self.alarmToggledWeekday(dow, in: behavior.smartAlarmWeekdays) }
+                        .onTapGesture { days.wrappedValue = Self.alarmToggledWeekday(dow, in: days.wrappedValue) }
                         .accessibilityLabel(Self.weekdayName(dow))
                         .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
-            Text(Self.alarmWeekdaySummary(behavior.smartAlarmWeekdays))
+            Text(Self.alarmWeekdaySummary(days.wrappedValue))
                 .font(StrandFont.caption)
                 .foregroundStyle(StrandPalette.textTertiary)
         }
