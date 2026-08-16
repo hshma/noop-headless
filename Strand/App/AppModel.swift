@@ -252,14 +252,21 @@ final class AppModel: ObservableObject {
         // Physical-input + wear hooks (fired live by FrameRouter).
         live.onDoubleTap = { [weak self] in self?.handleDoubleTap() }
         live.onWristChange = { [weak self] worn in self?.handleWristChange(worn) }
-        // Re-arm the next day's firmware alarm the moment the strap reports it fired (if/when the
-        // firmware pushes STRAP_DRIVEN_ALARM_EXECUTED). Gated on enabled inside applySmartAlarm.
+        // Re-arm whatever owns the strap's single firmware-alarm register the moment the strap reports it
+        // fired (STRAP_DRIVEN_ALARM_EXECUTED). The upstream smart alarm owns it when enabled; otherwise
+        // the phone buzz alarm's native arm (iOS, WHOOP 4.0 — see `applyPhoneBuzzAlarm`) may own it, and
+        // a native fire must re-arm the next enabled day or the strap goes quiet after the first wake.
+        // Both branches self-gate on their feature being enabled.
         live.onSmartAlarmFired = { [weak self] in
-            guard let self, self.behavior.smartAlarmEnabled else { return }
-            // PR #577 (iOS): mirror the strap's wake buzz to a local notification so a phone-in-pocket
-            // user still gets woken; no-op on macOS / when wrist alerts are off.
-            AppModel.postSmartAlarm()
-            self.applySmartAlarm()
+            guard let self else { return }
+            if self.behavior.smartAlarmEnabled {
+                // PR #577 (iOS): mirror the strap's wake buzz to a local notification so a phone-in-pocket
+                // user still gets woken; no-op on macOS / when wrist alerts are off.
+                AppModel.postSmartAlarm()
+                self.applySmartAlarm()
+            } else if self.behavior.phoneBuzzAlarmEnabled {
+                self.applyPhoneBuzzAlarm()
+            }
         }
         // Strap battery alerts (#368): low-battery warning + full-charge note. The notifier self-gates
         // on the user's setting and the OS authorization, and carries its own persisted once-per-
@@ -1428,6 +1435,11 @@ final class AppModel: ObservableObject {
     // missed buzz still cues the user honestly. While the strap is connected the buzz REPEATS every
     // few seconds until the wearer double-taps the band (the same gesture FrameRouter already parses)
     // or a safety ceiling passes, so a slept-through alarm keeps paging instead of ending at one buzz.
+    //
+    // Fork evolution (iOS, WHOOP 4.0): the alarm now ALSO arms the strap's own firmware register on
+    // WHOOP 4.0 (the confirmed SET_CLOCK + 9-byte SET_ALARM_TIME path, #535), so the strap fires
+    // band-side even with NOOP suspended — the better solution — while the phone timer remains the
+    // belt-and-suspenders fallback and the repeat-until-double-tap pager. See `applyPhoneBuzzAlarm`.
 
     /// How late a buzz-alarm fire may land before it's dropped instead of buzzing. A suspended app
     /// coalesces pending timers and fires them on resume; a 07:00 alarm must not buzz the strap at
@@ -1446,6 +1458,14 @@ final class AppModel: ObservableObject {
     /// instant + rebuild the OS backup trigger, or clear both when disabled. Also flushes a buzz that
     /// was PENDING when the strap was disconnected (its sole caller on connectSettled). Idempotent —
     /// called from init, on connect-settle, on foreground and from the UI.
+    ///
+    /// Fork evolution (iOS, WHOOP 4.0): the phone timer is no longer the only arm — the alarm ALSO
+    /// arms the strap's own firmware alarm (the confirmed 4.0 SET_CLOCK + SET_ALARM_TIME path), so the
+    /// strap fires band-side even when the phone is asleep / NOOP is suspended, the better solution.
+    /// The phone timer + OS backup notification stay as the belt-and-suspenders fallback and drive the
+    /// repeat-until-double-tap paging. Native arming self-gates on WHOOP 4.0 (`ble.isWhoop5` skip —
+    /// the 5/MG rev4 arm is unconfirmed) and yields to the upstream smart alarm (a strap holds ONE
+    /// firmware alarm register, and two alarms would clobber each other — `applySmartAlarm` keeps it).
     func applyPhoneBuzzAlarm() {
         guard behavior.phoneBuzzAlarmEnabled else {
             phoneBuzzAlarmTimer?.invalidate()
@@ -1454,7 +1474,15 @@ final class AppModel: ObservableObject {
             Self.cancelPhoneBuzzAlarmBackupNotification()
             return
         }
-        schedulePhoneBuzzAlarm()
+        let next = Self.nextSmartAlarmDate(minutes: behavior.phoneBuzzAlarmMinutes,
+                                           weekdays: behavior.phoneBuzzAlarmWeekdays)
+        schedulePhoneBuzzAlarm(next: next)
+        // Native band-side arm (iOS, WHOOP 4.0): arm the strap's firmware alarm at the same next instant.
+        // Confirmed 4.0 path (SET_CLOCK + 9-byte SET_ALARM_TIME + readback, #535); skipped for 5/MG
+        // (unconfirmed, Puffin-gated inside armStrapAlarm) and while the smart alarm owns the register.
+        if !ble.isWhoop5, !behavior.smartAlarmEnabled, let next {
+            ble.armStrapAlarm(at: next)
+        }
         Self.schedulePhoneBuzzAlarmBackupNotification(minutes: behavior.phoneBuzzAlarmMinutes,
                                                       weekdays: behavior.phoneBuzzAlarmWeekdays,
                                                       log: { [weak self] line in
@@ -1472,16 +1500,14 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Poise the in-process single-fire Timer at the NEXT buzz-alarm instant, reusing the smart alarm's
-    /// pure next-date math (same weekday convention: empty = every day). Re-run after every fire so the
-    /// alarm recurs each enabled day without a manual re-arm. No-op when disabled or when no weekday
-    /// matches.
-    private func schedulePhoneBuzzAlarm() {
+    /// Poise the in-process single-fire Timer at the NEXT buzz-alarm instant. `next` is the date
+    /// `applyPhoneBuzzAlarm` already computed (same pure math), so the timer and the native strap arm
+    /// above target the same instant. Re-run after every fire so the alarm recurs each enabled day
+    /// without a manual re-arm. No-op when disabled or when no weekday matches.
+    private func schedulePhoneBuzzAlarm(next: Date?) {
         phoneBuzzAlarmTimer?.invalidate()
         phoneBuzzAlarmTimer = nil
-        guard behavior.phoneBuzzAlarmEnabled,
-              let next = Self.nextSmartAlarmDate(minutes: behavior.phoneBuzzAlarmMinutes,
-                                                 weekdays: behavior.phoneBuzzAlarmWeekdays) else { return }
+        guard behavior.phoneBuzzAlarmEnabled, let next else { return }
         let timer = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.firePhoneBuzzAlarm(scheduled: next) }
         }
@@ -1570,7 +1596,16 @@ final class AppModel: ObservableObject {
         live.append(log: "Phone buzz alarm: telling the strap to stop buzzing")
         stopHaptics()
         ble.disableStrapAlarm()
-        if behavior.smartAlarmEnabled { applySmartAlarm() }
+        // DISABLE_ALARM cleared whatever was in the strap's single alarm register. If the smart alarm
+        // owns that register, re-apply it; otherwise, if the phone buzz alarm owns it (i.e. the phone
+        // buzz arm self-gated INTO the register because the smart alarm is off), re-apply `applyPhoneBuzzAlarm`
+        // to re-arm the NEXT enabled day's native arm — otherwise the double-tap that silenced today would
+        // cancel tomorrow's band-side wake. Idempotent, self-gated inside.
+        if behavior.smartAlarmEnabled {
+            applySmartAlarm()
+        } else if behavior.phoneBuzzAlarmEnabled {
+            applyPhoneBuzzAlarm()
+        }
     }
 
     // MARK: - Physical inputs / wear automation

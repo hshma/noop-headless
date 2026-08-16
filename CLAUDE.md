@@ -5,6 +5,14 @@ Guidance for anyone (human or AI agent) submitting a pull request. This is the h
 rules, add-a-metric/screen/command recipes), [`docs/BUILD.md`](docs/BUILD.md) covers signing/pairing,
 and [`docs/IOS.md`](docs/IOS.md) covers the iOS target. Read this first; follow the links for depth.
 
+> **Fork scope (this repo):** this is the **headless-Apple fork**. Priorities are **iOS + WHOOP 4.0
+> only**. New fork features are not obligated to build on macOS or Android (the macOS `Strand` target
+> and the Android client exist so the iOS app is exercisable and nothing upstream breaks); validation
+> is the `NOOPiOS` build plus, where relevant, a real WHOOP 4.0. The WHOOP 5/MG firmware alarm is
+> unconfirmed and out of scope; the shipped protocol path is the confirmed WHOOP 4.0 arm. See
+> `FORK.md` §"Fork priorities" for the full contract before diverging from the upstream parity rules
+> below.
+
 ## What NOOP is (and the hard scope limits)
 
 NOOP is a **fully offline, on-device** companion app for WHOOP 4.0 and 5.0/MG straps (with

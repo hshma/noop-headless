@@ -454,9 +454,11 @@ struct SettingsTab: View {
     }
 
     /// The phone buzz alarm (fork): NOOP itself sends the confirmed strap-buzz command at the set time,
-    /// independent of the strap's firmware alarm register. The app is usually alive overnight as the
-    /// sync agent, so the in-process timer fires; a repeating backup notification covers the rest.
-    /// While the strap is connected the buzz repeats until the wearer double-taps the band.
+    /// and on WHOOP 4.0 ALSO arms the strap's own firmware alarm (the confirmed SET_CLOCK + SET_ALARM_TIME
+    /// path), so the strap fires band-side even when NOOP is suspended. The app is usually alive overnight
+    /// as the sync agent, so the in-process timer still fires as the fallback; a repeating backup
+    /// notification covers the rest. While the strap is connected the buzz repeats until the wearer
+    /// double-taps the band.
     @ViewBuilder private var alarmSection: some View {
         Section {
             Toggle(isOn: $behavior.phoneBuzzAlarmEnabled) {
@@ -486,8 +488,8 @@ struct SettingsTab: View {
             Text("Alarms")
         } footer: {
             Text(behavior.phoneBuzzAlarmEnabled
-                 ? "At the time you set, NOOP sends the confirmed strap-buzz command while it's running, and a backup notification at the same time for when it isn't. While the strap is connected the buzz repeats every few seconds until you double-tap the band. It needs a connection at that moment, or within half an hour after."
-                 : "Have NOOP buzz your strap from the phone at a time you set — no strap firmware alarm involved.")
+                 ? "On WHOOP 4.0 this arms the strap's own firmware alarm AND sends the confirmed buzz here, so it fires band-side even when NOOP is closed; on other straps it's the phone-driven buzz while the app runs, plus a backup notification for when it isn't. While the strap is connected the buzz repeats every few seconds until you double-tap the band. It needs a connection at that moment, or within half an hour after."
+                 : "Have NOOP buzz your strap from the phone at a time you set — on WHOOP 4.0 it also arms the strap's own band-side alarm.")
         }
         .onChange(of: behavior.phoneBuzzAlarmEnabled) { _ in model.applyPhoneBuzzAlarm() }
         .onChange(of: behavior.phoneBuzzAlarmMinutes) { _ in model.applyPhoneBuzzAlarm() }

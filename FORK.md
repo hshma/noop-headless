@@ -11,6 +11,23 @@ parity, migration rules, design-system law, derived-biosignal rule). This file o
 specific to the fork. Everything on this page is the "what/why/how" of the fork; the upstream rules
 still apply unless this page says otherwise.
 
+### Fork priorities (AI sessions read this FIRST)
+
+This fork is maintained as an **iOS-first, WHOOP-4.0-only** build. When a change touches both
+platforms' or both straps' code:
+
+- **iOS is the only app surface that matters.** macOS and Android build success is *not* required.
+  The macOS `Strand` target and the Android client exist so nothing upstream breaks and so the
+  iOS app can be exercised, but no fork feature is obligated to build there. If a fork change
+  builds on iOS/`NOOPiOS` and somewhere else fails, fix the iOS build — not the other targets.
+- **WHOOP 4.0 compatibility is the only requirement.** WHOOP 5/MG firmware-alarm support is
+  unconfirmed and out of scope. The 4.0 firmware alarm arm (SET_CLOCK + 9-byte SET_ALARM_TIME) is
+  the confirmed, shipped path; 5/MG rev4 stays gated behind `PuffinExperiment` and never needs to
+  be implemented or presented.
+- The verification bar for a fork change is: `xcodebuild … -scheme NOOPiOS … build` succeeds, and
+  (where relevant) the change is validated on a real WHOOP 4.0 strap. macOS/Android walls are not
+  blockers.
+
 ---
 
 ## 1. What this fork is
@@ -166,12 +183,15 @@ On a merge, `AppModel.swift` is **upstream base + two headless patches** (do not
 > the diff — they are identical to upstream and need no special handling.
 
 ### 3.9 Phone buzz alarm (fork feature; both platforms' app targets)
-A strap-buzz alarm fired **from the phone** rather than the strap's firmware alarm register. NOOP
-itself sends the validated one-shot buzz command (`BLEManager.buzzStrapOnce()`, acked `patternId=2`
-`[2,3,0,0,0]`) at a user-set minute-of-day + weekday set (empty = every day), reusing the smart alarm's
-pure next-fire math (`nextSmartAlarmDate`) and its OS-backup-notification pattern
-(`scheduleDailyBackupNotification(identifierBase:title:body:minutes:weekdays:log:)`). Rationale: the
-firmware alarm packet never reliably fired, so the fork buzzes the strap directly on a link it owns.
+A strap-buzz alarm for when the strap's firmware alarm register alone won't be trusted. On iOS + WHOOP
+4.0 it is the **better solution**: NOOP arms the strap's own firmware alarm (the confirmed 4.0
+SET_CLOCK + SET_ALARM_TIME path) so the strap fires band-side even with the app suspended, AND sends
+the validated one-shot buzz command (`BLEManager.buzzStrapOnce()`, acked `patternId=2` `[2,3,0,0,0]`)
+at a user-set minute-of-day + weekday set (empty = every day) as the belt-and-suspenders fallback. It
+reuses the smart alarm's pure next-fire math (`nextSmartAlarmDate`) and its OS-backup-notification
+pattern (`scheduleDailyBackupNotification(identifierBase:title:body:minutes:weekdays:log:)`). Rationale:
+the firmware alarm packet alone never reliably fired, so the fork arms the strap natively AND buzzes it
+directly on a link it owns.
 
 - `Strand/Data/BehaviorStore.swift`: `phoneBuzzAlarmEnabled` / `phoneBuzzAlarmMinutes` (default
   `7*60`) / `phoneBuzzAlarmWeekdays` (`Set<Int>`, empty = every day), persisted under
@@ -188,9 +208,14 @@ firmware alarm packet never reliably fired, so the fork buzzes the strap directl
   of ending at one buzz. **Important:** silencing must also tell the STRAP to stop — each
   `buzzStrapOnce()` fires `RUN_ALARM`, which leaves the strap's own alarm engine ringing until it
   receives a stop, so a double-tap alone left the band buzzing until `stopHaptics()` (122) +
-  `ble.disableStrapAlarm()` (69) were sent (`silencePhoneBuzzStrap()`; re-arms the firmware smart
-  alarm afterward if enabled). Arms itself in `init` (line ~343) and on every `connectSettled`
-  (~334); never touches the firmware alarm register.
+  `ble.disableStrapAlarm()` (69) were sent (`silencePhoneBuzzStrap()`; re-arms whichever alarm owns
+  the register afterward). **Fork evolution (iOS, WHOOP 4.0):** the alarm now ALSO arms the strap's
+  own firmware register on WHOOP 4.0 (the confirmed SET_CLOCK + 9-byte SET_ALARM_TIME path, #535)
+  inside `applyPhoneBuzzAlarm`, so the strap fires band-side even with NOOP suspended — the better
+  solution — while the phone timer + OS backup stay as the belt-and-suspenders fallback/pager. The
+  native arm self-gates on WHOOP 4.0 (`ble.isWhoop5` skip; the 5/MG rev4 arm is unconfirmed) and
+  yields to the upstream smart alarm (a strap holds ONE firmware-alarm register). Arms itself in
+  `init` (line ~343) and on every `connectSettled` (~334).
 - `Strand/Screens/SmartAlarmView.swift` (macOS surface, `"Screens"` is excluded from the `NOOPiOS`
   target — see the `project.yml` note in §3.6): `phoneBuzzAlarmCard` + `phoneBuzzTimeBinding`
   (minutes-since-midnight ↔ `DatePicker` bridge) + `weekdayPicker(for:)`. Footer copy states the
