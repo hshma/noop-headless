@@ -1,0 +1,363 @@
+# FORK.md — working on this headless fork
+
+This document is the zero-context entry point for a new AI session (or contributor) working on
+**this fork of NOOP** (a fully offline, on-device companion app for WHOOP 4.0/5.0 straps). It records
+what the fork changes relative to upstream, how to merge and maintain those changes, and the
+factual context (branches, files, HealthKit write-back, build/test walls) needed to continue
+developing without re-deriving it.
+
+Read **`CLAUDE.md`** first for the general project contract (hard scope limits, cross-platform
+parity, migration rules, design-system law, derived-biosignal rule). This file only covers what is
+specific to the fork. Everything on this page is the "what/why/how" of the fork; the upstream rules
+still apply unless this page says otherwise.
+
+---
+
+## 1. What this fork is
+
+The fork is the **headless iOS build** of NOOP. The point of the headless variant is that the app
+can be **built from source and sideloaded (Apple ID / AltStore / TestFlight-free)** — there is no
+App Store / TestFlight path — while still running the parts that matter:
+
+- the BLE pairing + offload engine (WHOOP 4.0/5.0; experimental Oura);
+- the on-device analysis (recovery / strain / HRV / sleep / respiration / steps / calories);
+- the **Apple Health write-back + read import** tooling;
+- the Siri Shortcuts / App Intents surface.
+
+What is **stripped** is the cosmetic/companion machinery that has no place (and no value) in a
+build-from-source setup: the iOS widgets, the Live Activity, the watch app + complications, and
+their shared scaffolding. The app shell on iOS is `RootTabView` plus a small headless tab set
+(`HeadlessTabViews.swift`).
+
+Everything remains **offline, on-device, no server, no account, no cloud sync, no telemetry** —
+unchanged from upstream's hard constraints.
+
+---
+
+## 2. Branch topology & history
+
+- **Remotes:** `upstream` → `https://github.com/ryanbr/noop` (tracks `upstream/main`).
+- **`main` (local)** = upstream main. Currently at `d4b7cc8a` = **Release 10.1.0**.
+- **`local` (local)** = the fork / development branch. Currently at `ae9ed0df`.
+
+History chain:
+
+```
+d4b7cc8a  (upstream/main, main)  Release 10.1.0: add to AltStore source
+    |
+    | (one-time merge with --allow-unrelated-histories)
+    v
+3163dfdc  local snapshot: headless iOS + vitals wake offset   <- fork base (~10.0.0-era + headless work)
+    +  d4b7cc8a
+    = ae9ed0df  merge upstream/main (10.1.0) into local        <- HEAD of `local`
+```
+
+Because the fork started as an unrelated history snapshot, the first upstream merge had to be forced
+with `--allow-unrelated-histories`. **That is done.** From now on, a new upstream tag lands via a
+normal `git merge` (see §7) — no special flag needed.
+
+`local` = fork base (`3163dfdc`) + upstream 10.1.0 (`d4b7cc8a`), resolved and committed as
+`ae9ed0df`. Working tree is clean. `MARKETING_VERSION` is **10.1.0** (adopted from upstream).
+
+---
+
+## 3. Deliberate divergences from upstream `main`
+
+`git diff main local` lists 63 files. Grouped by concern, the local-only decisions are:
+
+### 3.1 Headless shell removed (not present in `local`)
+- `NOOPWatch/` (whole watch app)
+- `NOOPWatchComplications/`
+- `StrandiOSWidgets/` (widget bundle, live activity, entitlements)
+- `StrandiOSShared/` (`LiveActivityAttributes.swift`, `WidgetSnapshot.swift`)
+- `StrandiOS/Widgets/` (`LiveActivityController.swift`, `WidgetPublish.swift`)
+- `Strand/Screens/BiofeedbackPrefs.swift` was **moved** to `Strand/Data/BiofeedbackPrefs.swift`
+
+### 3.2 Headless app files kept "ours" on merge
+These files carry fork-specific intent and are deliberately **not** taken from upstream on a merge
+(they are in the "keep ours" bucket — see §7):
+- `StrandiOS/App/StrandiOSApp.swift` (shell; wires `healthWriteBack`, `scenePhase` sync, no HealthKit request on launch)
+- `StrandiOS/App/RootTabView.swift` (iOS tab shell)
+- `StrandiOS/App/HeadlessTabViews.swift` (**local-only**; not in upstream)
+- `StrandiOS/System/NOOPAppIntents.swift`
+- `StrandiOS/Resources/Info.plist`
+- `StrandiOS/Resources/NOOP.entitlements`
+- `.github/workflows/app-build.yml`, `.github/workflows/fork-release.yml`
+- `Config/BundleId.xcconfig`, `Config/BundleIdSecrets.example.xcconfig`
+- `android/gradlew.bat` (fork-local wrapper, otherwise unrelated to iOS)
+- `docs/IOS.md` (headless narrative — kept ours)
+
+### 3.3 Type relocation to shared locations
+The fork moves UI types out of the `Strand/Screens/*` views and into shared files so the iOS and
+macOS targets share one definition (upstream still **inlines** these in the screen files):
+- `Strand/System/SignalBars.swift` (from `DevicesView.swift`)
+- `Strand/System/StressNudgeCenter.swift` (from `StressCheckInCard.swift`)
+- `Strand/System/AvatarImage.swift` (from `ProfileAvatarView.swift`)
+- `Strand/Data/LabBookFormat.swift` (from `LabBookView.swift`)
+- `Strand/Data/SyncChipState.swift` (from `TodayView.swift`)
+- `Strand/Data/FusedRecord.swift` (+ `FusedRow`/`FusedRecord`, from `FusedRecordView.swift`)
+- `Strand/Data/PageCacheModels.swift` (`AppleHealthLoadCache` from `AppleHealthView.swift`,
+  `InsightsLoadCache` from `InsightsView.swift`, `TodayHistoryWideCache` + `TodayDayScopedCache`
+  from `TodayView.swift`)
+- `Strand/Data/StrainRangeFormat.swift` (extracted; upstream has **no** inline copy — no surgery on merge)
+
+The screen files are edited to remove the inlined copies; the relocated bodies are byte-identical
+to the upstream inline definitions (only doc headers differ).
+
+### 3.4 HealthKit vitals offset (the fork's signature change)
+In `StrandiOS/Health/HealthKitBridge.swift`, `writeVitals` stamps the nightly vitals (RHR, HRV, SpO₂,
+respiratory rate) **30 minutes before that day's wake instant**, where "wake" is the sleep session's
+`endTs`. Noon is used **only** as the fallback for days with no detected sleep/wake session — it is
+never the normal stamp:
+
+```swift
+let at = wakeByDay[row.day]?.addingTimeInterval(-30 * 60) ?? noon
+```
+
+The value belongs in the night it describes (just before the strap comes off at wake), so a normal
+night's sample lands near the wake minute, around 04:00–10:00 local, not at midday. Dedup keys are
+unchanged, so re-stamped samples replace the noon ancestors written before the offset existed. Other
+merged-kept HealthKit bits:
+- `writeDenied = [.appleSleepingWristTemperature]` — kept read-only ids out of every share set (#1366 crash guard)
+- genuine-SDNN export: `.heartRateVariabilitySDNN` written from `row.avgSdnn ?? row.avgHrv`
+- `avgSdnn` mirrored into the Apple-health read path (`avgSdnn: a.hrv`)
+
+### 3.5 AppModel headless patches (`Strand/App/AppModel.swift`)
+On a merge, `AppModel.swift` is **upstream base + two headless patches** (do not take it wholesale
+"ours", because upstream's `SourceCoordinator` needs upstream's `polarDebugLoggingKey`):
+- `refreshAfterCompletedBackfill()` does **not** call `await WidgetSnapshot.publish(from:)` (that
+  type is stripped), but **does** keep `await healthWriteBack?()` under `#if os(iOS)`.
+- `evaluateStrainTarget()` computes `target21` with a **statement-level** `#if os(macOS)`
+  (`CoupledView.optimalStrainRange(...)?.lowerBound` on macOS, `let target21: Int? = nil` otherwise).
+  Putting `#if` inside an argument list fails to compile ("Expected expression in list of
+  expressions").
+- Carries upstream `polarDebugLoggingKey` (`"noopPolarDebugLogging"`), required by upstream
+  `SourceCoordinator.swift:309`.
+
+### 3.6 `project.yml` (hand-merged; base = ours)
+- Headless **target/dependency set preserved** — no `APP_GROUP_ID`, no widget/watch/LiveActivity/
+  `StrandiOSShared` targets.
+- `MARKETING_VERSION` = `10.1.0`.
+- Added upstream **PolarProtocol** package (global + `Strand` deps + `NOOPiOS` deps).
+- Added iOS capabilities/plist keys adopted from upstream: background modes `location` + `fetch`,
+  `BGTaskSchedulerPermittedIdentifiers: $(PRODUCT_BUNDLE_IDENTIFIER).debugexport`,
+  `NSLocationWhenInUseUsageDescription`, `NSMotionUsageDescription`,
+  `UIFileSharingEnabled` + `LSSupportsOpeningDocumentsInPlace`.
+- `StrandTests` source excludes `WidgetSnapshotTests.swift` (that test targets the stripped
+  `WidgetSnapshot`).
+
+### 3.7 Adopted from upstream 10.1.0 (not fork-specific, just not to regress on next merge)
+- HRV over-count collapse fix (#1008/#1118/#1331) — present on **both** platforms:
+  Swift `HRVAnalyzer.collapseOverCount`, `RrCoverageVerdict`, `classifyCoverage` (+
+  `HrvCollapseOverCountTests`), Kotlin twin `HrvAnalyzer.kt:512` (+ `HrvCollapseOverCountTest.kt`).
+- HealthKit #1366 (writeDenied) + SDNN export (see 3.4).
+- PolarProtocol package.
+
+### 3.8 Local-only files (not in upstream `main`)
+- `StrandiOS/App/HeadlessTabViews.swift`
+- `Strand/System/*`, `Strand/Data/*` relocations (see 3.3)
+- `Packages/StrandAnalytics/Sources/StrandAnalytics/HapticClockEncoder.swift`
+  + `Packages/StrandAnalytics/Tests/StrandAnalyticsTests/HapticClockEncoderTests.swift`
+  (present in this workspace; if it is not something you recognise, treat it as fork work — do not
+  delete it on a merge without checking why it is there).
+
+> Note: `StrandiOS/App/AppModel+iOS.swift`, `ShortcutExportSettingsView.swift`,
+> `SiriShortcutsSettingsView.swift`, `StrandiOS/System/HomeScreenQuickActions.swift` are **not** in
+> the diff — they are identical to upstream and need no special handling.
+
+---
+
+## 4. Apple Health write-back (outbound) reference
+
+Everything below is in `StrandiOS/Health/HealthKitBridge.swift` (line numbers approximate at time of
+writing).
+
+### Data points written to Health (4 features, each gated on its own type's `sharingAuthorized`)
+1. **Sleep** — `writeSleep` (`~754`): `.sleepAnalysis` category samples per bridged night: one
+   `.inBed` + one **per stage segment** (`deep→.asleepDeep`, `rem→.asleepREM`, `light→.asleepCore`,
+   `wake→.awake`; no timing → `.asleepUnspecified`). Naps stay separate entries.
+2. **Continuous HR** — `writeHeartRate` (`~815`): `.heartRate` **1-minute mean samples** (the same
+   60 s `hrBuckets` the charts plot). First run backfills ~14 days (~20k samples, chunked 5000/save);
+   afterwards only the **last 48 h rewrite window** past a forward-only cursor
+   (`hkHRWriteCursor.v1.<deviceId>`).
+3. **Workouts** — `writeWorkouts` (`~867`): one `HKWorkoutBuilder` per strap/manual workout with
+   sport→`HKWorkoutActivityType`; attaches `.activeEnergyBurned` (kcal>0) and a distance sample
+   (`.distanceWalkingRunning`/`.distanceCycling` by sport). **Skips** `apple-health`-sourced workouts
+   (no echo-backs).
+4. **Nightly vitals** — `writeVitals` (`~654`): one instantaneous sample per day (`wake − 30 min`
+   where the day has a sleep session; **noon only when the day has no detected wake/sleep**), from
+   computed (`-noop`) dailies union imported (`noopDeviceId`) rows (imported override):
+   - `.restingHeartRate` (bpm)
+   - `.heartRateVariabilitySDNN` — genuine SDNN (`avgSdnn`) when present, RMSSD `avgHrv` fallback
+   - `.oxygenSaturation` (0–1)
+   - `.respiratoryRate` (breaths/min)
+
+Write sets: `quantityWriteIds` = RHR/HRV/O₂/Resp (`~118`); `highResQuantityWriteIds` = HR + energy +
+distances (`~134`); `writeDenied` filters `.appleSleepingWristTemperature` (`~130`). Everything in
+`quantityReadIds` (steps, VO₂max, body comp, water, caffeine…) is **read-only** — never written back.
+
+### When / frequency
+The **only** outbound trigger is `writeBackAfterNewData()` (`~586`), wired from `model.healthWriteBack`
+(`StrandiOSApp.swift:49`) into `AppModel.refreshAfterCompletedBackfill()` (`AppModel.swift:568`). It
+fires whenever a strap backfill completes and stamps new data (the debounced `lastSyncedAt` sink,
+`AppModel.swift:351–359`, 2 s after the last `HISTORY_COMPLETE` slice). Sources:
+- app foregrounded (`scenePhase == .active` requests `.foreground` sync)
+- 900 s (15 min) periodic backfill tick (`BLEManager.backfillIntervalSeconds`)
+- reconnects / incidental syncs; **background offloads** work too — `refreshAuthIfPreviouslyGranted()`
+  (`~592`) makes them run even with `auth == .unknown`.
+
+Each write covers the **last 14 days** (`writeBack(whoopStore:days:14)`) with delete-then-write dedup
+scoped to `HKSource.default()` via `HKMetadataKeyExternalUUID`: vitals per-day, sleep per-fragment,
+workouts per `startTs:sport`; HR only rewrites its 48 h window.
+
+**Inbound only (never write):** the foreground `sync(days: 30)` pass (`StrandiOSApp.swift:105`), the
+"Sync now" button (`AppleHealthView.swift:443`), and the hourly `HKObserverQuery` live delivery
+(`enableLiveDelivery`, `~272`).
+
+### Known diagnostic finding (do not "fix" casually)
+- **Oxygen saturation never appears in Health for a strap-only user — by design.** On-device scored
+  daily rows hardcode `spo2Pct: nil` (`Packages/StrandAnalytics/Sources/StrandAnalytics/AnalyticsEngine.swift:815`)
+  and `writeVitals` only writes O₂ `if let spo2 = row.spo2Pct`. SpO₂ % only ever exists on **imported**
+  rows (WHOOP CSV, Health-read-backed rows). The strap's raw red/IR ADC (`nightlySpo2Raw`) is
+  deliberately **not** a calibrated %, and the v18 `@82` candidate is a default-off experimental toggle
+  never banked to `spo2Pct` (#103). CLAUDE.md's derived-biosignal rule forbids gating on it.
+
+---
+
+## 5. Build & verification for this fork
+
+iOS is the verification bar. macOS compile is checked as a secondary wall (shared files must compile
+for both). Default CI does **not** cover app targets (`app-build.yml` is disabled) — you must build
+locally after touching any app-target Swift.
+
+```bash
+# Regenerate the Xcode project after any project.yml change:
+xcodegen generate
+
+# iOS (the fork's primary target):
+xcodebuild -project Strand.xcodeproj -scheme NOOPiOS \
+  -destination 'generic/platform=iOS Simulator' \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
+# macOS (secondary wall for shared files):
+xcodebuild -project Strand.xcodeproj -scheme Strand \
+  -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
+
+# Pure package tests (fast; no Xcode/strap needed):
+cd Packages/WhoopProtocol && swift build && swift test
+cd Packages/StrandAnalytics && swift test    # includes the HRV collapse suite
+```
+
+Bounds on the loop: only `WhoopProtocol`/`OuraProtocol` build and test on Linux; everything GRDB-linked
+(`WhoopStore`, `StrandImport`, `StrandAnalytics` via store, `NoopLocalAccess`) and anything SwiftUI needs
+macOS. BLE behavior can only be validated on a real strap — compile-success proves nothing about
+connection behavior.
+
+---
+
+## 6. Conventions & hard rules (summary — see CLAUDE.md for depth)
+
+- **No server / account / cloud sync / telemetry** — out of scope, period.
+- **Cross-platform parity is the #1 rule**: analytics + stored data must be byte-identical across Swift
+  and Kotlin; change the twin in the same PR. Cross-boundary hashes/dedup keys via platform-neutral
+  algorithms (FNV-1a over UTF-16 code units), never `hashValue`/`hashCode`. `.noopbak` whitelist is a
+  byte-identical contract. Room (Android) and GRDB (iOS) migrations must agree.
+- **Design system is law** — tokens only (`StrandPalette`/`StrandFont` Apple, `Palette`/`Metrics`
+  Android). No hardcoded colors/fonts/spacing.
+- **Migrations**: additive/transactional, versioned, with a test; never mutate an existing migration.
+- **Derived biosignals**: validate against a varying input, not one matched night; land as
+  instrumentation or a default-off Experimental toggle — never gate recovery/illness on thin evidence.
+- **Never hand-edit or commit `Strand.xcodeproj`** (generated by `xcodegen generate`; commit
+  `project.yml`). Keep `build/`, `.build/`, `*.app`, DerivedData out of git.
+- **No hardcoded hex frame bytes in app code**; CRC-gate every inbound frame; never add destructive/write
+  commands to hardware.
+- Never add `import AppKit`/`import UIKit`/`import CoreBluetooth` under `Packages/`; guard with
+  `#if canImport(...)`.
+
+---
+
+## 7. Merging upstream (maintenance procedure)
+
+Whenever upstream tags a new release, bring it into `local`:
+
+1. **Fetch**
+   ```bash
+   git checkout local
+   git fetch upstream
+   ```
+
+2. **Merge as a normal merge** (do **not** use `--allow-unrelated-histories` anymore — history is joined)
+   ```bash
+   git merge upstream/main          # or upstream/<tag>
+   ```
+
+3. **Resolve conflicts with the bucket method.** Classify every conflict as "ours", "theirs", or
+   "manual":
+   - **Theirs** (take upstream): most files, especially anything under `Packages/`, `Strand/Screens/`,
+     protocol/analytics/storage. Bulk-resolve with `git checkout --theirs -- <file...>`.
+   - **Ours** (keep fork): the headless app files in §3.2 and their `Info.plist`/`NOOP.entitlements`,
+     the workflows, the BundleId xcconfigs, `docs/IOS.md`. Bulk-resolve with `git checkout --ours --`.
+   - **Manual** (hand-merge, base = ours where it matters): `project.yml`, `HealthKitBridge.swift`,
+     `AppModel.swift`, `docs/IOS.md`.
+   > **Quirk:** `git checkout --theirs/--ours` updates the worktree but leaves the index stages; run
+   > `git add -A` afterward to settle the merge state.
+
+4. **Re-apply fork invariants after the resolution** (the change set above can drift with upstream):
+   - **De-inline re-introduced duplicates**: upstream will keep adding inline copies of the relocated
+     types in `Strand/Screens/*`. Search for them and de-inline to the shared `Strand/System/*` /
+     `Strand/Data/*` files (bodies must stay identical to the inline originals). Watch for duplicate
+     symbol / "invalid redeclaration" / "ambiguous type" build errors — they are the signal.
+   - **AppModel**: confirm `WidgetSnapshot.publish` was not re-added to `refreshAfterCompletedBackfill`
+     and `CoupledView` is still macOS-gated (a reintroduction breaks the iOS build with
+     "type 'AppModel' has no member 'polarDebugLoggingKey'" or "cannot find 'CoupledView'").
+   - **project.yml**: confirm the headless target set survived (no APP_GROUP_ID / widget / watch /
+     LiveActivity / StrandiOSShared) and `StrandTests` still excludes `WidgetSnapshotTests.swift`.
+   - **HealthKitBridge**: confirm the `wake − 30 min` vitals offset is intact (noon remains the
+     fallback only for no-sleep days) and the `writeDenied` / SDNN bits are present.
+   - **Stripped surfaces**: if upstream adds new widget/watch/LiveActivity/shared files, `git rm` them
+     the same way as §3.1.
+
+5. **Regenerate + verify**
+   ```bash
+   xcodegen generate
+   # iOS build (priority), macOS build (secondary), package tests — §5
+   ```
+
+6. **Commit** as a normal merge commit (e.g. `merge upstream/main (X.Y.Z) into local`). Verify with
+   `git log -1 --stat` (parents = `local` + the upstream commit). Do **not** push unless asked.
+
+### Gotchas to keep in mind
+- **`xcodegen generate` drops empty-array entitlements** properties from generated files even when
+  declared (e.g. `com.apple.developer.healthkit.access: []` at `project.yml:318` is dropped from
+  `StrandiOS/Resources/NOOP.entitlements`). The committed `NOOP.entitlements` keeps the empty array;
+  after a regenerate, if the diff is unwanted, restore with `git checkout -- StrandiOS/Resources/NOOP.entitlements`.
+- **Xcode auto-reformats `.xcstrings`** on build; revert that churn before committing (it needlessly
+  bloats the diff).
+- Version bump together: `MARKETING_VERSION` in `project.yml` **and** `versionName` in
+  `android/app/build.gradle.kts`. Parts are counters, not decimals (`2.0.10` follows `2.0.9`).
+- HealthKit vitals invariant to preserve: nightly vitals stamped `wake − 30 min` (`-30 * 60`, wake =
+  the sleep session's `endTs`); **noon only** when a day has no detected wake/sleep.
+
+---
+
+## 8. Tooling quirks & gotchas (accumulated)
+
+- `git checkout --theirs/--ours` updates the worktree but leaves index merge stages until a `git add -A`.
+- `xcodegen generate` drops empty-array entitlements properties (`com.apple.developer.healthkit.access`) —
+  restore `NOOP.entitlements` with `git checkout --` if the generated diff is unwanted.
+- Xcode auto-reformats `Localizable.xcstrings` on every build — revert that churn to keep diffs clean.
+- `#if os(macOS)` inside a Swift **argument list** does not compile ("Expected expression in list of
+  expressions"); use a statement-level local instead.
+- macOS `StrandTests` (`xcodebuild test`) was historically **not** run for this fork (user-aborted);
+  iOS is the verification bar. If you change shared files, still compile the `Strand` (macOS) scheme.
+- Android JVM unit tests run on Linux/macOS without a device; the Android app compiles with
+  `./gradlew compileFullDebugKotlin`.
+
+---
+
+## 9. The reciprocal rule
+
+Any fix/feature that applies to both platforms must be done on **both** Swift and Kotlin in the same
+change (or explicitly say why not) — that includes the HRV collapse and any future Health/analytics
+arithmetic. Android is an independent reimplementation, not a port; never assume a Swift change is
+automatically mirrored.
