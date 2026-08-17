@@ -1009,6 +1009,16 @@ object IntelligenceEngine {
             spo2CandidateByDay[daily.day]?.let { cand ->
                 restRows.add(MetricSeriesRow(deviceId = computedId, day = daily.day, key = "spo2_candidate", value = cand.toDouble()))
             }
+            // #1278: persist the night's wear-gated absolute skin-temp mean (°C) as "skin_temp_mean" so the
+            // iOS HealthKit bridge can publish it as .bodyTemperature without re-deriving the funnel. The
+            // absolute value is the one the analytics already computed (baseline-independent, harvested
+            // every pass); the DEVIATION (skinTempDevC) is what the dashboard consumes and stays on the
+            // DailyMetric. Mirrors the Swift persist.
+            nightlySkinByDay[daily.day]?.let { mean ->
+                if (mean.isFinite()) {
+                    restRows.add(MetricSeriesRow(deviceId = computedId, day = daily.day, key = "skin_temp_mean", value = mean))
+                }
+            }
             // #1118: persist the HRV over-count flag (1/0) so the HRV card can mark an over-counted 4.0
             // night's reading "unverified" until the two-channel de-dup lands. 0 written on a clean night
             // (not just absent) so a night that flips clean on re-score clears its prior flag.

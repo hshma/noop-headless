@@ -1348,6 +1348,13 @@ final class IntelligenceEngine: ObservableObject {
             if let cand = spo2CandidateByDay[daily.day] {
                 restPoints.append(MetricPoint(day: daily.day, key: "spo2_candidate", value: Double(cand)))
             }
+            // #1278: persist the night's wear-gated absolute skin-temp mean (°C) as "skin_temp_mean" so the
+            // iOS HealthKit bridge can publish it as `.bodyTemperature` without re-deriving the funnel. The
+            // absolute value is the one the analytics already computed (baseline-independent, harvested every
+            // pass); the DEVIATION (`skinTempDevC`) is what the dashboard consumes and stays on the DailyMetric.
+            if let meanOpt = nightlySkinByDay[daily.day], let mean = meanOpt, mean.isFinite {
+                restPoints.append(MetricPoint(day: daily.day, key: "skin_temp_mean", value: mean))
+            }
             // #1118: persist the HRV over-count flag (1/0) so the HRV card can mark an over-counted 4.0
             // night's reading "unverified" until the two-channel de-dup lands. 0 written on a clean night
             // (not just absent) so a night that flips clean on re-score clears its prior flag.

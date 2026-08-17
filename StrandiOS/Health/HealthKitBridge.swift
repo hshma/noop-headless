@@ -128,11 +128,17 @@ final class HealthKitBridge: ObservableObject {
     /// makes that structural: a read-only id added to a write list by mistake is dropped from the ask
     /// instead of bricking launch, turning a ship-and-crash into a no-op.
     private static let writeDenied: Set<HKQuantityTypeIdentifier> = [.appleSleepingWristTemperature]
-    // High-res write-back shares: the continuous 1-minute HR stream, and the energy/distance samples
-    // attached to written workouts. Kept out of `quantityWriteIds` so `legacyCoreWriteTypes` (the
-    // auth-resume set) stays exactly what pre-update users granted.
+    // High-res write-back shares: the continuous 1-minute HR stream, the energy/distance samples
+    // attached to written workouts, and the nightly wrist-temp mean (#1278). Kept out of
+    // `quantityWriteIds` so `legacyCoreWriteTypes` (the auth-resume set) stays exactly what pre-update
+    // users granted; a returning user triggers the "new types" re-request in
+    // `refreshAuthIfPreviouslyGranted`. The wrist-only `.appleSleepingWristTemperature` type is
+    // Apple-Watch-reserved, so `.bodyTemperature` is the writable slot. A WHOOP 4.0 night's °C is
+    // PROVISIONAL (per-device anchor + slope, #938); the 5/MG value is exact centidegrees. Written as the
+    // worn nightly mean, a relative wrist signal — not a clinical body temperature.
     private static let highResQuantityWriteIds: [HKQuantityTypeIdentifier] = [
-        .heartRate, .activeEnergyBurned, .distanceWalkingRunning, .distanceCycling
+        .heartRate, .activeEnergyBurned, .distanceWalkingRunning, .distanceCycling,
+        .bodyTemperature
     ]
 
     // MARK: - Authorization
@@ -740,6 +746,18 @@ final class HealthKitBridge: ObservableObject {
         for r in imported { byDay[r.day] = r }   // imported overrides
         let rows = byDay.keys.sorted().map { byDay[$0]! }
 
+        // #1278: the night's wear-gated absolute wrist-temp mean (°C), published by the analytics pass
+        // into metricSeries as "skin_temp_mean". Read once for the whole window and indexed by day so the
+        // loop below writes `.bodyTemperature` with the same delete-then-write discipline as the other
+        // vitals. The deviation (`skinTempDevC`) is NOT exported here:
+        // HealthKit's body-temperature type expects an absolute value, and the deviation only exists once
+        // the personal baseline seeds (≥4 nights), so the mean is the consistently-available quantity.
+        let skinMeanByDay: [String: Double] = Dictionary(
+            ((try? await whoopStore.metricSeries(
+                deviceId: computedDeviceId, key: "skin_temp_mean", from: from, to: to)) ?? [])
+                .map { ($0.day, $0.value) },
+            uniquingKeysWith: { a, _ in a })
+
         struct Candidate { let type: HKQuantityType; let key: String; let sample: HKQuantitySample }
         var candidates: [Candidate] = []
         func add(_ id: HKQuantityTypeIdentifier, _ unit: HKUnit, _ value: Double, _ day: String, _ at: Date) {
@@ -782,6 +800,9 @@ final class HealthKitBridge: ObservableObject {
             }
             if let rr = row.respRateBpm {
                 add(.respiratoryRate, HKUnit.count().unitDivided(by: .minute()), rr, row.day, at)
+            }
+            if let skinMean = skinMeanByDay[row.day] {
+                add(.bodyTemperature, HKUnit.degreeCelsius(), skinMean, row.day, at)
             }
         }
         guard !candidates.isEmpty else { return }
