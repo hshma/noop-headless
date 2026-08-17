@@ -45,6 +45,12 @@ final class HealthKitBridge: ObservableObject {
     /// `noopDeviceId` daily row, so those metrics exist ONLY here.
     private var computedDeviceId: String { noopDeviceId + "-noop" }
 
+    /// Reports whether the WHOOP strap is currently mid history-offload (`LiveState.backfilling`).
+    /// The bridge holds no `LiveState` reference of its own; the iOS app root wires this closure
+    /// alongside `healthWriteBack` (#1278). When true, `sync` and the write-back defer wholesale
+    /// rather than race the chunk-by-chunk hydration with a read + re-write pass.
+    var isStrapBackfilling: () -> Bool = { false }
+
     init(repo: Repository, appleDeviceId: String, noopDeviceId: String) {
         self.repo = repo
         self.appleDeviceId = appleDeviceId
@@ -408,6 +414,13 @@ final class HealthKitBridge: ObservableObject {
     /// upserts keyed by day).
     func sync(days: Int = 30) async {
         guard auth == .authorized, !syncing else { return }
+        // #1278: never interleave an Apple Health pass with the strap's own history offload. The
+        // scenePhase-active block starts `requestSync(.foreground)` and then calls `sync()` in
+        // parallel, so while the band is mid-backfill the store is being hydrated chunk-by-chunk and
+        // this read + re-write would race the catch-up (the #1021 write race, from the read side).
+        // Defer: the post-backfill trailing refresh still fires the write-back, and the observer /
+        // scenePhase / background paths re-run and cover the window.
+        if isStrapBackfilling() { return }
         syncing = true
         defer { syncing = false }
         // Before reading: pick up any read type this version added that the user was never asked about
@@ -622,6 +635,11 @@ final class HealthKitBridge: ObservableObject {
         // status, and its re-request for new types is foreground-gated.
         refreshAuthIfPreviouslyGranted()
         guard auth == .authorized, !syncing else { return }
+        // #1278: defer while the strap is mid-offload, so a HISTORY_COMPLETE slice debounced into this
+        // call (~2 s later) cannot publish half an offload's aggregates. The trailing post-backfill
+        // refresh fires this again 2 s after the LAST slice (backfilling already false), so a deferred
+        // write is simply re-run at the natural end of the session — nothing is permanently lost.
+        if isStrapBackfilling() { return }
         // An active strap catch-up can land HISTORY_COMPLETE slices every couple of seconds, each
         // debounced into this call ~2 s later. Honor the same foreground write gate WITHOUT toggling
         // `syncing`: when the 30 s window is closed the write is skipped wholesale, so flipping the
