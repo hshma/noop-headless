@@ -237,6 +237,35 @@ same `HealthSyncRefreshCoordinator` stairs the scenePhase handler uses — no re
 - Upstream has **no** background-catch-up on iOS (its `fetch` mode is similarly dormant); this is fork
   iOS-only, no Android twin. Mirror the `BackfillTrigger` addition sink if upstream ever grows one.
 
+### 3.11 Connect-up reliability: devices-list seed + battery-at-connect (fork — iOS only)
+Two headless user-facing fixes in `Strand/BLE/BLEManager.swift`, both iOS-exercisable (macOS `Strand`
+just mirrors the shared code):
+
+- **Devices-list seed (`scanForWhoops`, ~1496).** A connected WHOOP usually stops advertising, so the
+  Add-a-WHOOP wizard's present-scan alone listed nothing even though the strap was clearly reachable and
+  already paired — the Devices tab looked empty on an already-connected build. The scan now seeds
+  `discoveredWhoops` with the currently-held peripheral (`p.state == .connected`, matched on the held
+  `CBPeripheral`'s identity), so an already-connected strap appears in the pick list and can be
+  re-added/activated instead of looking "missing".
+- **Battery-at-connect (`refreshBattery` ~1775 + `scheduleBatterySeed` ~1764).** WHOOP 4.0's standard
+  0x2A19 Battery Level characteristic is a STUB that reports a constant 100 — the real charge only comes
+  from the proprietary `GET_BATTERY_LEVEL` command (`COMMAND_RESPONSE`, u16/10, decoded in
+  `FrameRouter.swift:88`). Before the fix, `LiveState.batteryPct` started nil and stayed blank until the
+  first ~60 s keep-alive poll (or the strap's ~8 min pushed `BATTERY_LEVEL` event). Now:
+  - `refreshBattery()` (family-branched: 4.0 → `GET_BATTERY_LEVEL`, 5/MG → 0x2A19 read) seeds `batteryPct`
+    at connect-time after the post-bond handshake instead of waiting for the poll.
+  - A one-shot **delayed** re-seed, `scheduleBatterySeed()` (3 s after scheduling, so the packet rides a
+    link settled past the bonding writes), is wired into `enableLiveNotifications` — the funnel that fires
+    from **every** reconnect flavor (post-bond, already-connected / manual-refresh, start-realtime,
+    keep-alive), so a 4.0 that skips the handshake still seeds its battery promptly. Throttled by the
+    same `shouldPollWhoop5Battery` rule as the 5/MG read: the first call of a connection always schedules
+    (`lastBatteryReadAt == nil`, reset on disconnect), keep-alive re-seeds at most every ~60 s — matching
+    the Android twin's cadence. The old `keepAliveTick % 2 == 0` GET_BATTERY_LEVEL in the keep-alive tick
+    was removed (the funnel now owns the 4.0 poll; keeping both doubled the cadence). Pending seeds are
+    cancelled on disconnect (`batterySeedWorkItem?.cancel()`, ~4761).
+  - Upstream has **no** equivalent; this is fork iOS-side only, no Android twin. On a merge, watch for
+    upstream re-adding a keep-alive-side 4.0 battery poll or re-introducing a bare 0x2A19 read for WHOOP 4.
+
 ---
 
 ## 4. Apple Health write-back (outbound) reference
@@ -400,6 +429,11 @@ Watch for upstream having refactored `nextSmartAlarmDate`, the backup-notificati
       private copy in `ScheduledDebugExport` — if it did, re-extract). Watch for upstream refactoring
       `requestSync`/`BackfillPolicy` such that a non-`.foreground`/`.manual` trigger no longer bypasses the
       guards this feature relies on.
+    - **Connect-up reliability (§3.11)**: fork-only on iOS. On a merge, confirm `scanForWhoops` still
+      seeds `discoveredWhoops` with the held connected peripheral, `enableLiveNotifications` still funnels
+      a throttled 4.0 battery re-seed (WHOOP 4.0 battery must come from `GET_BATTERY_LEVEL`, never a bare
+      0x2A19 read), and the keep-alive tick does **not** regress to a separate un-throttled 4.0 battery
+      poll. Upstream may re-introduce a WHOOP4-only `send(.getBatteryLevel, …)` in keepAliveFire.
    - **project.yml**: confirm the headless target set survived (no APP_GROUP_ID / widget / watch /
      LiveActivity / StrandiOSShared) and `StrandTests` still excludes `WidgetSnapshotTests.swift`.
    - **HealthKitBridge**: confirm the `wake − 30 min` vitals offset is intact (noon remains the

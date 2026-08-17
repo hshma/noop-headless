@@ -587,7 +587,7 @@ public final class BLEManager: NSObject, ObservableObject {
     /// never silently dies. Started on bond, cancelled on disconnect.
     private var keepAliveTimer: DispatchSourceTimer?
     static let keepAliveIntervalSeconds = 30
-    private var keepAliveTick = 0
+
     /// #battery: minimum gap between 5/MG 0x2A19 battery reads. `enableLiveNotifications` fires from the
     /// 30 s keep-alive tick AND once each from the CLIENT_HELLO-ack / post-bond callers, so without a
     /// throttle a 5/MG was READ every ~30 s — 2 880 GATT reads/day, 2× the Android twin's ~60 s cadence
@@ -598,6 +598,12 @@ public final class BLEManager: NSObject, ObservableObject {
     /// connect reads immediately. Parity fix — Android was already at ~60 s, this brings iOS to match.
     static let whoop5BatteryReadMinIntervalSeconds: TimeInterval = 60
     private var lastBatteryReadAt: Date?
+    /// #battery: one-shot delayed re-seed of the battery reading, so the GET_BATTERY_LEVEL/0x2A19 packet
+    /// rides a link settled past the bonding writes. Runs a few seconds after the post-bond handshake
+    /// (and, via `enableLiveNotifications`, after every reconnect flavor) instead of firing the read in
+    /// the same instant as the handshake's own GET_BATTERY_LEVEL bond write. Cancelled on disconnect.
+    private var batterySeedWorkItem: DispatchWorkItem?
+    static let batterySeedDelaySeconds: TimeInterval = 3
     /// If a persisted/missing strap-family preference points at the wrong service, a service-filtered
     /// BLE scan can run forever even though the strap is nearby (the common "won't reconnect after an
     /// update" report). Rotate between WHOOP families after a short miss and persist whichever family
@@ -1749,6 +1755,23 @@ public final class BLEManager: NSObject, ObservableObject {
     /// comes from the proprietary GET_BATTERY_LEVEL command (COMMAND_RESPONSE, u16/10). Reading both
     /// flashed 100% before the true value corrected it (and a stub notification could revert a real
     /// 94% back to 100%). So WHOOP 4 uses ONLY the command; WHOOP 5/MG uses ONLY 0x2A19.
+    /// #battery: schedule the next `refreshBattery()` a few seconds out so the GET_BATTERY_LEVEL / 0x2A19
+    /// packet rides a link settled past the bonding writes and the handshake's own bond-write. One-shot:
+    /// re-scheduling cancels any prior pending seed, so racing callers can't stack reads. Callers hit the
+    /// shared `shouldPollWhoop5Battery` throttle before scheduling, so a fresh connection seeds once
+    /// (`lastBatteryReadAt == nil`, reset on disconnect) and the keep-alive tick only re-seeds every
+    /// ~60 s — matching the Android twin's cadence.
+    private func scheduleBatterySeed() {
+        batterySeedWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.batterySeedWorkItem = nil
+            self.refreshBattery()
+        }
+        batterySeedWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + BLEManager.batterySeedDelaySeconds, execute: item)
+    }
+
     public func refreshBattery() {
         guard state.connected, let p = peripheral, p.state == .connected else {
             log("refreshBattery ignored — not connected")
@@ -3750,8 +3773,6 @@ public final class BLEManager: NSObject, ObservableObject {
             send(.sendR10R11Realtime, payload: [0x01])
             send(.toggleRealtimeHR, payload: [0x01])
         }   // re-arm so it can't lapse
-        keepAliveTick += 1
-        if keepAliveTick % 2 == 0 { send(.getBatteryLevel, payload: []) }  // ~every 60s
     }
 
     private func startBackfillTimer() {
@@ -3974,6 +3995,19 @@ public final class BLEManager: NSObject, ObservableObject {
            selectedModel.deviceFamily != .whoop4,
            BLEManager.shouldPollWhoop5Battery(lastReadAt: lastBatteryReadAt) {
             p.readValue(for: b)
+            lastBatteryReadAt = Date()
+        }
+        // #battery 4.0: the 0x2A19 stub read above is a no-op for a 4.0 (its real charge only comes from
+        // GET_BATTERY_LEVEL, #77), so re-seed via the command instead — delayed a few seconds so it rides
+        // the settled link rather than racing the handshake's own GET_BATTERY_LEVEL bond write. Same
+        // throttle decision as the 5/MG read: the first call of a connection (`lastBatteryReadAt == nil`,
+        // reset on disconnect) always schedules; the repeating keep-alive ticks re-seed at most every
+        // ~60 s, matching the Android twin's cadence. `enableLiveNotifications` fires from EVERY reconnect
+        // flavor (post-bond, already-connected/manual-refresh, start-realtime, keep-alive), so a 4.0 that
+        // skips the handshake now still seeds its battery promptly instead of waiting for the ~60s poll.
+        if selectedModel.deviceFamily == .whoop4,
+           BLEManager.shouldPollWhoop5Battery(lastReadAt: lastBatteryReadAt) {
+            scheduleBatterySeed()
             lastBatteryReadAt = Date()
         }
         // #520 DIS identity read — same post-bond reasoning as the #490 battery read above: on a 5/MG the
@@ -4724,6 +4758,8 @@ extension BLEManager: @preconcurrency CBCentralManagerDelegate {
         whoop5EmptyOffload.reset()
         state.historySyncExperimental = false
         lastBatteryReadAt = nil   // #battery: next connect's first enableLiveNotifications re-seeds the 5/MG battery reading
+        batterySeedWorkItem?.cancel()   // #battery: a pending delayed seed must not fire on a stale (dead) link
+        batterySeedWorkItem = nil
         // #612: the display flag only, not the underlying emptySyncTracker streak (that counter
         // deliberately survives a reconnect — unchanged, existing behaviour). A fresh link re-derives
         // this from its own next HISTORY_COMPLETE.
