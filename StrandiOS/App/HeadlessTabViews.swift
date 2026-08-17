@@ -154,9 +154,6 @@ struct SyncTab: View {
                 if let bpm = model.bpm ?? live.heartRate, live.connected {
                     statusRow("Heart rate", value: "\(bpm) bpm")
                 }
-                if let battery = live.batteryPct {
-                    statusRow("Battery", value: "\(Int(battery.rounded()))%")
-                }
                 statusRow("Last strap sync", value: strapSyncLine)
                 if live.backfilling {
                     statusRow("Backfill", value: live.syncChunksThisSession > 0
@@ -274,6 +271,7 @@ struct DevicesTab: View {
 private struct DevicesList: View {
     @ObservedObject var registry: DeviceRegistry
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var live: LiveState
 
     @State private var renameTarget: PairedDevice?
     @State private var renameDraft = ""
@@ -338,9 +336,20 @@ private struct DevicesList: View {
                 Text(device.displayName)
                     .font(StrandFont.body)
                     .foregroundStyle(StrandPalette.textPrimary)
-                Text(device.model.isEmpty ? device.brand : device.model)
-                    .font(StrandFont.caption)
-                    .foregroundStyle(StrandPalette.textTertiary)
+//                Text(device.model.isEmpty ? device.brand : device.model)
+//                    .font(StrandFont.caption)
+//                    .foregroundStyle(StrandPalette.textTertiary)
+                if device.status == .active, live.connected {
+                    if let battery = live.batteryPct {
+                        Text("Battery \(Int(battery.rounded()))%")
+                            .font(StrandFont.caption)
+                            .foregroundStyle(StrandPalette.textTertiary)
+                    } else {
+                        Text("Battery -")
+                            .font(StrandFont.caption)
+                            .foregroundStyle(StrandPalette.textTertiary)
+                    }
+                }
             }
             Spacer()
             if device.status == .active {
