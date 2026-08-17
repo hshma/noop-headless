@@ -269,6 +269,11 @@ final class HealthKitBridge: ObservableObject {
     /// delta sync of just the affected window and then calls HealthKit's completion handler (required —
     /// HealthKit stops delivering to an observer that never acknowledges). Idempotent and guarded behind
     /// `auth == .authorized`; safe to call from several entry points.
+    ///
+    /// The observer predicate is `notNoopAuthored`: the observer must react only to samples OTHER apps
+    /// (the Apple Watch, gym apps, …) add. `writeBack` deletes-and-re-saves NOOP's own samples every
+    /// sync, and an unfiltered observer would wake on every one of those writes and drive an
+    /// observer → sync → write-back → observer feedback loop in the foreground.
     func enableLiveDelivery() {
         guard auth == .authorized, HKHealthStore.isHealthDataAvailable() else { return }
 
@@ -287,7 +292,7 @@ final class HealthKitBridge: ObservableObject {
                 store.stop(existing)
                 observerQueries[key] = nil
             }
-            let observer = HKObserverQuery(sampleType: type, predicate: nil) { [weak self] _, completion, _ in
+            let observer = HKObserverQuery(sampleType: type, predicate: Self.notNoopAuthored) { [weak self] _, completion, _ in
                 // HealthKit invokes this on a background queue. Hop to the main actor (the bridge is
                 // @MainActor and `sync` mutates published state), run the incremental catch-up, then
                 // ALWAYS call completion so HealthKit keeps delivering. We don't tie completion to sync
@@ -323,6 +328,21 @@ final class HealthKitBridge: ObservableObject {
     /// keeps every per-day average correct and idempotent — `sync` upserts are keyed by day.
     private func syncFromObserver(type: HKSampleType) async {
         guard auth == .authorized else { return }
+        // An observer wake is per-change, and a connected Apple Watch streams heart rate / HRV from a
+        // few seconds to a minute apart — so an unfiltered pass here ran the full read + re-aggregate +
+        // write on every single wake and bumped `lastSync` each time (the "last synced" counter never
+        // left ~2 s while the Sync page was up). Coalesce while foregrounded: at most one observer-driven
+        // pass per `observerSyncMinIntervalSeconds`. Nothing is lost — `sync(days:)` re-aggregates the
+        // whole touched window from base samples, so a coalesced-away wake is caught by the next allowed
+        // run (or the scenePhase-active pass), and a skipped wake does not touch the anchor, so a later
+        // run re-reads the full untouched range. Background wakes (the point of live delivery) never
+        // throttle.
+        if UIApplication.shared.applicationState == .active,
+           let last = lastObserverSyncAt,
+           Date().timeIntervalSince(last) < Self.observerSyncMinIntervalSeconds {
+            return
+        }
+        lastObserverSyncAt = Date()
         let touched = await fetchTouchedDayWindow(type: type)
         // No new samples since the last anchor (a spurious wake): nothing to do.
         guard let touched else { return }
@@ -357,7 +377,12 @@ final class HealthKitBridge: ObservableObject {
                    let data = try? NSKeyedArchiver.archivedData(withRootObject: newAnchor, requiringSecureCoding: true) {
                     UserDefaults.standard.set(data, forKey: key)
                 }
-                let oldest = (samples ?? []).map { $0.startDate }.min()
+                // Belt-and-suspenders alongside the `notNoopAuthored` predicate: when HealthKit surfaces
+                // NOOP's own write-back samples anyway (predicate quirks, or an anchor that does not
+                // advance past filtered samples), drop them here so they can never count as "touched"
+                // and re-trigger a full sync.
+                let foreign = (samples ?? []).filter { $0.source != HKSource.default() }
+                let oldest = foreign.map(\.startDate).min()
                 cont.resume(returning: oldest)
             }
             store.execute(q)
@@ -591,6 +616,16 @@ final class HealthKitBridge: ObservableObject {
         // status, and its re-request for new types is foreground-gated.
         refreshAuthIfPreviouslyGranted()
         guard auth == .authorized, !syncing else { return }
+        // An active strap catch-up can land HISTORY_COMPLETE slices every couple of seconds, each
+        // debounced into this call ~2 s later. Honor the same foreground write gate WITHOUT toggling
+        // `syncing`: when the 30 s window is closed the write is skipped wholesale, so flipping the
+        // spinner here only made the Sync page flash for nothing. Background runs (this path's reason
+        // to exist) still pass through.
+        if UIApplication.shared.applicationState == .active,
+           let last = lastWriteBackAt,
+           Date().timeIntervalSince(last) < Self.writeBackMinIntervalSeconds {
+            return
+        }
         syncing = true
         defer { syncing = false }
         guard let store = await repo.storeHandle() else { return }
@@ -603,6 +638,23 @@ final class HealthKitBridge: ObservableObject {
     }
 
     // MARK: - Write back (NOOP → Health)
+
+    /// Minimum gap between foreground HealthKit writes. `writeBack` is the SINGLE choke point both auto
+    /// paths funnel through: an app-open backfill fires `writeBackAfterNewData()` once per completed
+    /// HISTORY_COMPLETE slice (seconds apart during an active catch-up) AND `sync()` re-writes on
+    /// observer / scenePhase wakes — so while the app is visible the store was hammered with a full
+    /// delete-then-write of the last 14 days every couple of seconds. `writeBack` covers the
+    /// trailing-14-day window, so a skipped pass loses nothing: the rows are still in the store and the
+    /// next run persists them. Untouched while backgrounded — background windows are precious and rare
+    /// (a delivered BGAppRefresh), and the data-protected store is only readable unlocked anyway.
+    private var lastWriteBackAt: Date?
+    private static let writeBackMinIntervalSeconds: TimeInterval = 30
+
+    /// Foreground floor between observer-driven syncs. A connected Apple Watch streams HR/HRV
+    /// continuously, so observer wakes can arrive every few seconds; the full read/re-aggregate only
+    /// runs when this floor allows (see `syncFromObserver`).
+    private var lastObserverSyncAt: Date?
+    private static let observerSyncMinIntervalSeconds: TimeInterval = 60
 
     /// Write NOOP's strap-derived data into Apple Health: sleep sessions with full stage segments,
     /// the continuous 1-minute heart-rate stream, strap/manual workouts, and the nightly vitals
@@ -621,6 +673,16 @@ final class HealthKitBridge: ObservableObject {
     /// Throws on save failure so the caller can decide whether to advance `lastSync`.
     private func writeBack(whoopStore: WhoopStore, days: Int = 14) async throws {
         guard auth == .authorized else { return }
+        // Foreground throttle — the single choke point for every HealthKit write. While the app is
+        // visible, skip a write if one completed <30 s ago: the app-open / observer / scenePhase paths
+        // can otherwise each fire a full delete-then-write in quick succession, every few seconds.
+        // Background writes are untouched. `lastWriteBackAt` advances only on a completed flush, so a
+        // nil store / failed write never locks out a retry.
+        if UIApplication.shared.applicationState == .active,
+           let last = lastWriteBackAt,
+           Date().timeIntervalSince(last) < Self.writeBackMinIntervalSeconds {
+            return
+        }
         let now = Date()
         guard let fromDate = Calendar.current.date(byAdding: .day, value: -days, to: now) else { return }
         let fromTs = Int(fromDate.timeIntervalSince1970)
@@ -645,6 +707,9 @@ final class HealthKitBridge: ObservableObject {
         await attempt { try await writeHeartRate(whoopStore: whoopStore, fromTs: fromTs, nowTs: nowTs) }
         await attempt { try await writeWorkouts(whoopStore: whoopStore, fromTs: fromTs, toTs: nowTs) }
         if let firstError { throw firstError }
+        // Advance the throttle on a completed flush only: a nil store above or a failed write must not
+        // lock out the next retry of stale data for 30 s.
+        lastWriteBackAt = Date()
     }
 
     /// The nightly vitals write (the original write-back), stamped 30 minutes BEFORE the day's wake
