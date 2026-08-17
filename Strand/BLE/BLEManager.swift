@@ -1495,6 +1495,17 @@ public final class BLEManager: NSObject, ObservableObject {
         cancelScanFallback()            // no family-rotation timer should fire during a present-scan
         isPresentingScan = true
         discoveredWhoops = []           // fresh list each time the wizard opens the scan
+        // Seed the list with the strap we're ALREADY connected to. A connected peripheral usually stops
+        // advertising, so a present-scan alone would never list it — and the wizard's pick step would look
+        // empty even though the strap is clearly reachable and already paired (#74). Surfacing it here lets
+        // an already-connected strap be re-added/activated (match on the held peripheral's identity) rather
+        // than appearing "missing" from the scan. `prepareForPresentScan` keeps the live link for a
+        // same-family wizard, so the held peripheral is always relevant to the family being scanned.
+        if let p = peripheral, p.state == .connected {
+            let uuid = p.identifier.uuidString
+            discoveredWhoops.append((uuid: uuid, name: p.name ?? selectedModel.displayName, rssi: 0))
+            log("Add-a-WHOOP scan: seeding currently-connected \(selectedModel.displayName) (\(uuid)) into the pick list")
+        }
         central.stopScan()
         // Allow duplicates so the wizard's RSSI/signal readout updates as straps move.
         central.scanForPeripherals(
@@ -5246,6 +5257,11 @@ extension BLEManager: @preconcurrency CBPeripheralDelegate {
         startBackfillTimer()   // re-offload the type-47 store every backfillIntervalSeconds
         startKeepAlive()       // always-ping: re-arm realtime, poll battery, watchdog the link
         enableLiveNotifications(reason: "post-bond")   // includes 0x2A37 standard HR — the fallback path
+        // Seed batteryPct at connect time instead of waiting for the first ~60s keep-alive poll (or the
+        // strap's ~8min pushed BATTERY_LEVEL event). Family-branched inside: 4.0 → GET_BATTERY_LEVEL,
+        // 5/MG → 0x2A19 read. Safe post-bond; the handshake's GET_BATTERY_LEVEL bond write is not a
+        // guaranteed battery read on a reconnect.
+        refreshBattery()
         // #927: RE-DERIVE the want at arm time (same reasoning as the 5/MG branch above): a reconnect
         // outside the overnight window must not arm the flood from a stale precomputed `wantsRealtime`
         // (up to a keep-alive tick stale); the keep-alive would then hold it armed for another 30 s.
