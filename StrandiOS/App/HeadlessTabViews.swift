@@ -387,8 +387,11 @@ private struct DevicesList: View {
 /// of the stripped analytics UI (Screens/SettingsView), out of scope for the headless agent.
 struct SettingsTab: View {
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var live: LiveState
     @EnvironmentObject private var behavior: BehaviorStore
     @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
+    @State private var diagnosticsBusy = false
+    @State private var diagnosticsError: String?
 
     private var appVersion: String {
         let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
@@ -454,6 +457,7 @@ struct SettingsTab: View {
                 }
                 alarmSection
                 backgroundSyncSection
+                diagnosticsSection
                 Section("About") {
                     LabeledContent("Version", value: appVersion)
                     LabeledContent("Sync agent", value: "Headless iOS build")
@@ -461,6 +465,14 @@ struct SettingsTab: View {
             }
             .listStyle(.insetGrouped)
             .navigationTitle("Settings")
+            .alert("Export failed", isPresented: Binding(
+                get: { diagnosticsError != nil },
+                set: { if !$0 { diagnosticsError = nil } }
+            )) {
+                Button("OK", role: .cancel) { diagnosticsError = nil }
+            } message: {
+                Text(diagnosticsError ?? "")
+            }
             // Self-heal the background catch-up schedule on every visit (background refresh is
             // single-shot and iOS can drop a pending request on a process restart).
             .onAppear { BackgroundSync.activateIfEnabled() }
@@ -539,6 +551,55 @@ struct SettingsTab: View {
             Text("Background catch-up")
         } footer: {
             Text("NOOP periodically wakes when iOS allows to pull recent strap data into Apple Health — even when you don't open the app. Best while your phone is unlocked or charging.")
+        }
+    }
+
+    /// Diagnostic export — the two report artifacts the stripped Settings/Test Centre normally host.
+    /// Both reuse the exact shared flows the macOS Settings uses, so nothing leaves the device unless
+    /// the user chooses where to send them. The strap log carries the per-night `resp` / `hrv diag`
+    /// lines; the database is a whole `.noopbak` snapshot of the store.
+    @ViewBuilder private var diagnosticsSection: some View {
+        Section {
+            Button {
+                shareStrapLog()
+            } label: {
+                Label("Share strap log", systemImage: "doc.text.fill")
+            }
+            .disabled(diagnosticsBusy)
+
+            Button {
+                shareDatabase()
+            } label: {
+                Label("Share database", systemImage: "arrow.down.doc.fill")
+            }
+            .disabled(diagnosticsBusy)
+        } header: {
+            Text("Diagnostics")
+        } footer: {
+            Text("Strap log gets the live connection log, including the nightly respiration and HRV diagnostics. Database is a full .noopbak snapshot of everything NOOP has recorded.")
+        }
+    }
+
+    private func shareStrapLog() {
+        guard !diagnosticsBusy else { return }
+        diagnosticsBusy = true
+        Task {
+            let extra = await DebugDataDiagnostics.dynamicLines(repo: model.repo)
+            FileExport.exportText(live.exportableLogText(extraHeaderLines: extra),
+                                  suggestedName: FileExport.timestampedName("noop-strap-log", ext: "txt"))
+            diagnosticsBusy = false
+        }
+    }
+
+    private func shareDatabase() {
+        guard !diagnosticsBusy else { return }
+        diagnosticsBusy = true
+        Task {
+            let result = await DataBackup.runExport(checkpoint: { await model.repo.checkpointForBackup() })
+            diagnosticsBusy = false
+            if case .failure(let message) = result {
+                diagnosticsError = message
+            }
         }
     }
 }
