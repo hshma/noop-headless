@@ -327,31 +327,7 @@ enum ScheduledDebugExport {
         }
     }
 
-    /// Guards `BGTask.setTaskCompleted` against being called twice — once from the normal completion
-    /// path and once from `expirationHandler` — which BGTaskScheduler treats as a programmer error.
-    /// Plain lock rather than actor isolation: the expiration handler can be invoked by the system on a
-    /// queue other than the one running the registration closure.
-    private final class TaskCompletionGuard {
-        private let task: BGTask
-        private let lock = NSLock()
-        private var finished = false
-
-        init(task: BGTask) { self.task = task }
-
-        func finish(success: Bool) {
-            lock.lock()
-            defer { lock.unlock() }
-            guard !finished else { return }
-            finished = true
-            task.setTaskCompleted(success: success)
-            // Break the retain cycle set up in `register()` (task → expirationHandler closure → self →
-            // task). The handler is useless once the task is completed, so drop it here; without this the
-            // guard + task + closure leak until the system happens to release the task. Harmless to nil
-            // after completion.
-            task.expirationHandler = nil
-        }
-    }
-
+    // The `TaskCompletionGuard` this handler uses is now module-level (Strand/System/TaskCompletionGuard.swift).
     /// Submit a background-refresh request for *no earlier than* the next chosen time. Honest: iOS decides
     /// when (and whether) to actually run it, so this is best-effort. `try?` swallows the
     /// "identifier not permitted/registered" error so a build that hasn't wired Info.plist still behaves.

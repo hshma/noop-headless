@@ -214,6 +214,29 @@ What remains, per platform:
   `model.applySmartAlarm()` in the `scenePhase == .active` handler, so a suspension can't permanently
   lose the single-instant firmware arm (iOS can't re-arm while suspended).
 
+### 3.10 Background catch-up sync (fork — iOS only)
+The headless agent's biggest gap was that a night's strap data only reached the store + Apple Health
+when the app was next **opened**: the only sync triggers were `scenePhase == .active`, the 900 s
+periodic timer (which stops when suspended), and the `fetch` background mode — declared but never
+implemented. The fork adds `Strand/System/BackgroundSync.swift`: a `BGAppRefreshTask` (identifier
+`$(PRODUCT_BUNDLE_IDENTIFIER).sync`, permitted in `project.yml` → Info.plist alongside `.debugexport`)
+that, whenever iOS delivers a window, wakes, attaches to the bonded strap (system-initiated connect,
+reusing an OS-held link when the system kept one) and runs a **bounded** ~25 s catch-up via the existing
+`BackfillPolicy.requestSync(.background)` path, then pushes whatever landed into Apple Health via the
+same `HealthSyncRefreshCoordinator` stairs the scenePhase handler uses — no reopen needed.
+
+- **Default ON** — a headless sync agent that stays silent in the background is the bug being fixed; the
+  Settings tab toggle (`HeadlessTabViews.swift` → Settings › Background catch-up) turns it off.
+- `BackfillTrigger.background` is un-floored like `.manual` (a delivered window is precious; iOS delivery
+  cadence + `BackgroundSync.resubmitFloorSeconds` rate-limit it) and never clock-untrusted-skipped (no
+  live HR to starve while backgrounded).
+- Honest copy in Settings (delivery is opportunistic; the data-protected store is unreadable while the
+  phone is locked, so catch-up lands best when unlocked or charging).
+- Refactor shared with `.debugexport`: `ScheduledDebugExport`'s private `TaskCompletionGuard` moved to
+  `Strand/System/TaskCompletionGuard.swift` (module-level, both handlers use it).
+- Upstream has **no** background-catch-up on iOS (its `fetch` mode is similarly dormant); this is fork
+  iOS-only, no Android twin. Mirror the `BackfillTrigger` addition sink if upstream ever grows one.
+
 ---
 
 ## 4. Apple Health write-back (outbound) reference
@@ -252,6 +275,10 @@ fires whenever a strap backfill completes and stamps new data (the debounced `la
 `AppModel.swift:351–359`, 2 s after the last `HISTORY_COMPLETE` slice). Sources:
 - app foregrounded (`scenePhase == .active` requests `.foreground` sync)
 - 900 s (15 min) periodic backfill tick (`BLEManager.backfillIntervalSeconds`)
+- **background catch-up windows** (§3.10): the `BackgroundSync` BGAppRefresh handler runs the same
+  `requestSync(.background)` → `lastSyncedAt` → `writeBackAfterNewData()` chain, then calls `health.sync()`
+  via `HealthSyncRefreshCoordinator` (StrandiOSApp's post-sync closure), so a background pull reaches
+  Health without a reopen
 - reconnects / incidental syncs; **background offloads** work too — `refreshAuthIfPreviouslyGranted()`
   (`~592`) makes them run even with `auth == .unknown`.
 
@@ -363,8 +390,16 @@ Whenever upstream tags a new release, bring it into `local`:
       the confirmed native WHOOP 4.0 alarm. On a merge, confirm none of `phoneBuzz*` /
       `applyPhoneBuzzAlarm` / the repeat-loop / `silencePhoneBuzzStrap` were re-introduced from
       upstream and that the iOS `HeadlessTabViews` Alarms section still drives `model.applySmartAlarm()`.
-      Watch for upstream having refactored `nextSmartAlarmDate`, the backup-notification helpers, or
-      `applySmartAlarm` — the iOS surface delegates to all three.
+Watch for upstream having refactored `nextSmartAlarmDate`, the backup-notification helpers, or
+       `applySmartAlarm` — the iOS surface delegates to all three.
+    - **Background catch-up sync (§3.10)**: fork-only on iOS. On a merge, confirm `BackfillTrigger` still
+      carries `.background` (and it stays grouped with `.manual`/`.autoContinue` as un-floored), the
+      `$(PRODUCT_BUNDLE_IDENTIFIER).sync` identifier survives in `project.yml` →
+      `BGTaskSchedulerPermittedIdentifiers`, `StrandiOSApp.init()` still calls `BackgroundSync.register(...)`
+      + `activateIfEnabled()`, and `TaskCompletionGuard` stayed module-level (upstream may re-inline a
+      private copy in `ScheduledDebugExport` — if it did, re-extract). Watch for upstream refactoring
+      `requestSync`/`BackfillPolicy` such that a non-`.foreground`/`.manual` trigger no longer bypasses the
+      guards this feature relies on.
    - **project.yml**: confirm the headless target set survived (no APP_GROUP_ID / widget / watch /
      LiveActivity / StrandiOSShared) and `StrandTests` still excludes `WidgetSnapshotTests.swift`.
    - **HealthKitBridge**: confirm the `wake − 30 min` vitals offset is intact (noon remains the

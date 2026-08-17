@@ -16,6 +16,26 @@ final class BackfillPolicyTests: XCTestCase {
         XCTAssertTrue(BackfillPolicy.shouldRun(trigger: .manual, now: 1000, lastBackfillAt: 999, emptyStreak: 99))
     }
 
+    /// The iOS background catch-up (BGAppRefresh window) is deliberately un-floored like `.manual`: the
+    /// window came from the platform (already rare and rate-limited by iOS's own delivery scheduling and
+    /// `BackgroundSync.resubmitFloorSeconds`), so a delivered one must never be wasted on the 15-min
+    /// periodic floor. The connected/bonded gate in `BLEManager.requestSync` still applies — this policy
+    /// only ever authorizes the attempt.
+    func testBackgroundAlwaysRunsRegardlessOfFloorOrStreak() {
+        XCTAssertTrue(BackfillPolicy.shouldRun(trigger: .background, now: 1000, lastBackfillAt: 999, emptyStreak: 99))
+        XCTAssertTrue(BackfillPolicy.shouldRun(trigger: .background, now: 1000, lastBackfillAt: 1000))
+    }
+
+    /// The clock-untrusted skip that exists for automatic triggers exists to stop each ~60s offload
+    /// starving the WHOOP4 realtime-HR keep-alive re-arm — there is no live HR to starve while the app is
+    /// backgrounded, so a delivered background window must never be skipped on that basis.
+    func testClockUntrustedNeverDelaysBackground() {
+        XCTAssertTrue(BackfillPolicy.shouldRun(trigger: .background, now: 1000, lastBackfillAt: 999,
+                                               emptyStreak: 0, clockUntrusted: true))
+        XCTAssertTrue(BackfillPolicy.shouldRun(trigger: .background, now: 1000, lastBackfillAt: 999,
+                                               emptyStreak: 99, clockUntrusted: true))
+    }
+
     // #364: the expedited auto-continue is deliberately un-floored like .manual — it must run even
     // immediately after the previous backfill (a 60s session just ended). Its runaway protection lives in
     // BLEManager's consecutive-cap + trim spin-detector, NOT in this policy, so the floor must NOT block it.

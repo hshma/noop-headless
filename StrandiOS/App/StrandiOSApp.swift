@@ -47,6 +47,23 @@ struct StrandiOSApp: App {
         // synced on open only reached Health at the next launch. Weak so the scene owns the bridge's
         // lifetime; the bridge no-ops unless Health was authorized.
         model.healthWriteBack = { [weak bridge] in await bridge?.writeBackAfterNewData() }
+        // Headless background catch-up (default ON): register the BGAppRefresh handler and arm its first
+        // window. The handler's post-sync step is the same scenePhase stairs — Health sync then cache
+        // refresh — so a night synced in the background reaches Apple Health without a reopen. Must be
+        // registered before launch finishes for `submit` to succeed; `AppModel.shared` (which the handler
+        // uses to drive the BLE offload) is set by the time any window is delivered.
+        // Capture the LOCAL `model`/`bridge` instances, not the @StateObject properties: reading the
+        // property wrapper's object in init() (before the view is installed) would warn and could hand
+        // back a different throwaway HealthKitBridge than the one `_health` was seeded with.
+        BackgroundSync.register { [weak model, weak bridge] in
+            await HealthSyncRefreshCoordinator.run(
+                sync: { if let bridge { await bridge.sync() } },
+                refresh: {
+                    await model?.refreshAfterAppleHealthSync(authorized: bridge?.auth == .authorized)
+                }
+            )
+        }
+        BackgroundSync.activateIfEnabled()
     }
 
     var body: some Scene {

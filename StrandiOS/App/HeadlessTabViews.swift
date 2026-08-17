@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import UIKit
 import StrandDesign
 import WhoopStore
 
@@ -443,6 +444,7 @@ struct SettingsTab: View {
                     }
                 }
                 alarmSection
+                backgroundSyncSection
                 Section("About") {
                     LabeledContent("Version", value: appVersion)
                     LabeledContent("Sync agent", value: "Headless iOS build")
@@ -450,6 +452,9 @@ struct SettingsTab: View {
             }
             .listStyle(.insetGrouped)
             .navigationTitle("Settings")
+            // Self-heal the background catch-up schedule on every visit (background refresh is
+            // single-shot and iOS can drop a pending request on a process restart).
+            .onAppear { BackgroundSync.activateIfEnabled() }
         }
     }
 
@@ -490,6 +495,42 @@ struct SettingsTab: View {
         .onChange(of: behavior.smartAlarmEnabled) { _ in model.applySmartAlarm() }
         .onChange(of: behavior.smartAlarmMinutes) { _ in model.applySmartAlarm() }
         .onChange(of: behavior.smartAlarmWeekdays) { _ in model.applySmartAlarm() }
+    }
+
+    /// Headless background catch-up (default ON): a BGAppRefresh window periodically attaches to the
+    /// strap and pulls recent data, then pushes it into Apple Health — so a night synced while the app
+    /// was closed reaches Health without a reopen. iOS decides when the window arrives, so the copy is
+    /// honest about cadence and about the locked-phone limit (the data-protected store is unreadable
+    /// while locked — `BackgroundSync` re-submits and the next window tries again).
+    @ViewBuilder private var backgroundSyncSection: some View {
+        Section {
+            Toggle(isOn: Binding(
+                get: { BackgroundSync.isEnabled },
+                set: { BackgroundSync.isEnabled = $0 }
+            )) {
+                Label("Sync in the background", systemImage: "arrow.triangle.2.circlepath")
+                    .font(StrandFont.subhead)
+            }
+            if let last = BackgroundSync.lastRunAt {
+                LabeledContent("Last catch-up", value: last.formatted(.relative(presentation: .named)))
+            }
+            switch UIApplication.shared.backgroundRefreshStatus {
+            case .available:
+                LabeledContent("Background refresh", value: "On")
+            case .denied:
+                LabeledContent("Background refresh", value: "Off for NOOP")
+                    .foregroundStyle(StrandPalette.statusWarning)
+            case .restricted:
+                LabeledContent("Background refresh", value: "Restricted")
+                    .foregroundStyle(StrandPalette.statusWarning)
+            @unknown default:
+                LabeledContent("Background refresh", value: "Unknown")
+            }
+        } header: {
+            Text("Background catch-up")
+        } footer: {
+            Text("NOOP periodically wakes when iOS allows to pull recent strap data into Apple Health — even when you don't open the app. Best while your phone is unlocked or charging.")
+        }
     }
 }
 #endif

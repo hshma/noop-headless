@@ -8,6 +8,7 @@ enum BackfillTrigger {
     case foreground    // the app became active (scenePhase .active)
     case manual        // the user tapped "Sync now"
     case strap         // an incoming strap EVENT packet (WHOOP's HighFreqSyncPrompt analog)
+    case background    // an iOS-delivered background catch-up window (BackgroundSync BGAppRefreshTask)
     case autoContinue  // #364: an immediate back-to-back continuation of a deep oldest-first backlog,
                        // fired right after a 60s idle-cap exit while still connected. Like .manual it
                        // bypasses the floor — the whole point is to NOT wait the 15-min periodic floor —
@@ -51,7 +52,11 @@ enum BackfillPolicy {
         switch trigger {
         // .manual (user-tapped) and .autoContinue (#364 expedited backlog drain) always run — both are
         // deliberately un-floored; .autoContinue's runaway protection lives in BLEManager's cap, not here.
-        case .manual, .autoContinue: return true
+        // .background (an iOS-delivered BGAppRefresh catch-up) is the same tier: the window came from the
+        // platform (already rare/rate-limited by iOS), so a delivered one must never be wasted on the 15-min
+        // floor — BackgroundSync's own resubmit floor + iOS delivery cadence rate-limit it. There is no live
+        // HR to starve during one (no UI in the background), so the clock-untrusted skip doesn't apply either.
+        case .manual, .autoContinue, .background: return true
         case .connect, .foreground:  return elapsed >= eventFloorSeconds
         // #160: a future-dated-clock strap's recurring automatic offloads are near-useless (#1012 won't
         // trust the range) but each holds the link ~60s and starves the WHOOP4 realtime-HR re-arm, so skip
