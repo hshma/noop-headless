@@ -124,6 +124,11 @@ struct StrandiOSApp: App {
                 model.ble.requestSync(.foreground)
                 Task {
                     health.refreshAuthIfPreviouslyGranted()
+                    // #1278: try the permission ask at the moment the user is actually looking at the
+                    // app, BEFORE sync (which the mid-backfill gate may defer for a long deep-history
+                    // offload) — otherwise a returning user who was never asked to share body
+                    // temperature may never see a sheet at all. Throttled inside the bridge.
+                    await health.requestPendingShareTypesIfNeeded()
                     await HealthSyncRefreshCoordinator.run(
                         sync: { await health.sync() },
                         refresh: {

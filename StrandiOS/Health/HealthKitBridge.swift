@@ -29,6 +29,13 @@ final class HealthKitBridge: ObservableObject {
     @Published private(set) var auth: AuthState = .unknown
     @Published private(set) var lastSync: Date?
     @Published private(set) var syncing = false
+    /// True when the bridge is authorized but not every write type is share-authorized (#1278). The
+    /// permission sheet only auto-appears for types a user has never answered, so a legacy grant may
+    /// never prompt for `.bodyTemperature`; the UI surfaces this so the user can enable the remaining
+    /// types in Apple Health. Recomputed at each auth/request/write path and when the Sync card
+    /// appears, because `authorizationStatus(for:)` is only readable here — the setting flips are
+    /// invisible to SwiftUI unless this is explicit @Published state.
+    @Published private(set) var needsWritePermission = false
     /// The most recent failure surfaced by `sync` / `writeBack`. Cleared on a successful run. UI binds
     /// here so an Apple Health auth revoke, quota hit, or invalid sample is visible instead of silent.
     @Published private(set) var lastError: String?
@@ -50,6 +57,19 @@ final class HealthKitBridge: ObservableObject {
     /// alongside `healthWriteBack` (#1278). When true, `sync` and the write-back defer wholesale
     /// rather than race the chunk-by-chunk hydration with a read + re-write pass.
     var isStrapBackfilling: () -> Bool = { false }
+
+    /// Recomputed `needsWritePermission` off the live share statuses. Called wherever `auth` or the
+    /// granted set may have changed, and when the Sync card appears (a Settings › Health round-trip
+    /// can flip a write toggle with the app absent, leaving the stale UI behind otherwise).
+    ///
+    /// Only a `.notDetermined` write type counts: that is the one case the "Request access" button can
+    /// actually resolve (HealthKit re-prompts for undetermined types). A `.sharingDenied` type is an
+    /// answered "no" that requestAuthorization can never re-promote and that the write features already
+    /// skip harmlessly — surfacing it would show a button that can never succeed (#1278 regression).
+    func refreshNeedsWritePermission() {
+        needsWritePermission = auth == .authorized
+            && writeTypes.contains { store.authorizationStatus(for: $0) == .notDetermined }
+    }
 
     init(repo: Repository, appleDeviceId: String, noopDeviceId: String) {
         self.repo = repo
@@ -191,6 +211,33 @@ final class HealthKitBridge: ObservableObject {
         }
     }
 
+    /// Re-request SHARE authorization for write types a previously-granted user has never answered
+    /// (currently `.bodyTemperature`, #1278).
+    ///
+    /// The legacy grant covers only the four nightly vitals + sleep; a type added since is never asked
+    /// for on its WRITE side, so it stays `.notDetermined`. We ask again only for types HealthKit can
+    /// still present a sheet for — the system re-prompts for `.notDetermined` types only. A type the
+    /// user explicitly declined (`.sharingDenied`) is an answered "no" HealthKit will never re-promote
+    /// and that the features already respect silently (`writeVitals` guards each type on
+    /// `.sharingAuthorized`, skipping a declined one without failing the batch), so it must not keep the
+    /// request alive or the UI would show a "Request access" button that can never succeed.
+    ///
+    /// Runs on every foreground `sync` (and at foreground entry via `StrandiOSApp`). Throttled so an
+    /// unanswered type can't re-present the share sheet on every single foreground sync.
+    func requestPendingShareTypesIfNeeded() async {
+        refreshNeedsWritePermission()
+        guard auth == .authorized,
+              UIApplication.shared.applicationState == .active,
+              lastShareReRequestAt == nil
+                  || Date().timeIntervalSince(lastShareReRequestAt!) >= Self.shareReRequestIntervalSeconds
+        else { return }
+        guard writeTypes.contains(where: { store.authorizationStatus(for: $0) == .notDetermined }) else { return }
+        lastShareReRequestAt = Date()
+        // Raw request, like the legacy-resume path: a thrown error must NOT reclassify the bridge to
+        // `.denied`, which would demote a grant that is already valid for the core types.
+        try? await store.requestAuthorization(toShare: writeTypes, read: readTypes)
+    }
+
     /// Request read + write permission. HealthKit never reveals whether *read* was granted, so we
     /// treat a successful request as `.authorized` and let queries return empty if the user declined.
     func requestAuthorization() async {
@@ -215,12 +262,14 @@ final class HealthKitBridge: ObservableObject {
             auth = .authorized
             // This grant covered the CURRENT read set, so record it — see `requestNewReadTypesIfNeeded`.
             HealthKitBridge.persistReadTypeSignature()
+            refreshNeedsWritePermission()
         } catch {
             // A thrown error here is on a build that carries the entitlement (guarded above), so it's a
             // genuine denial / request failure — keep the normal `.denied` "enable in Settings" path,
             // never the entitlement-missing reroute.
             auth = .denied
         }
+        refreshNeedsWritePermission()
         // First successful grant in this process: arm the live HealthKit stream so a watch-only user
         // gets continuous ingestion (new SDNN/RHR/sleep/etc. land within the hour) instead of only on
         // app foreground. Guarded inside enableLiveDelivery on auth == .authorized, so the .denied path
@@ -239,25 +288,15 @@ final class HealthKitBridge: ObservableObject {
         let granted = legacyCoreWriteTypes.allSatisfy { store.authorizationStatus(for: $0) == .sharingAuthorized }
         if granted {
             auth = .authorized
+            refreshNeedsWritePermission()
             // A returning user who already granted access should get the live stream re-armed for this
             // process. enableLiveDelivery is idempotent (HealthKit dedups observers + background
             // delivery per type), so calling it here as well as after a fresh requestAuthorization is safe.
             enableLiveDelivery()
-            // The high-res write-back added share types (HR stream, workouts, energy/distance) that a
-            // pre-update grant has as `.notDetermined`. Re-request once: HealthKit shows a single sheet
-            // listing ONLY the new types, and each write feature independently guards on its own type's
-            // share status, so declining any checkbox just skips that feature.
-            // Raw request, NOT requestAuthorization(): that method reclassifies a thrown error as
-            // `.denied`, which must never demote a bridge that just resumed a valid legacy grant.
-            //
-            // FOREGROUND only, for the same reason `requestNewReadTypesIfNeeded` is: this resume is now
-            // also called from the offload write-back (#1021), which runs in processes that were never
-            // foregrounded. Asking there would spend the one request we get where no sheet can be
-            // presented. The status read above is unaffected, so a legacy grant still resumes.
-            let newTypesPending = writeTypes.contains { store.authorizationStatus(for: $0) == .notDetermined }
-            if newTypesPending, UIApplication.shared.applicationState == .active {
-                Task { try? await store.requestAuthorization(toShare: writeTypes, read: readTypes) }
-            }
+            // Foreground syncs re-request any write type a legacy grant left `.notDetermined`
+            // (`.bodyTemperature`, #1278) via `requestPendingShareTypesIfNeeded` — it is throttled and
+            // foreground-gated at the `sync()` funnel, so it is not re-prompted from here (this resume
+            // runs in backgrounded post-offload processes too, where no sheet can be presented).
         }
     }
 
@@ -414,6 +453,13 @@ final class HealthKitBridge: ObservableObject {
     /// upserts keyed by day).
     func sync(days: Int = 30) async {
         guard auth == .authorized, !syncing else { return }
+        // Auth asks run FIRST and OUTSIDE the mid-backfill gate below: they never touch the store, so a
+        // permission ask must not be deferred behind a long history offload — on foreground the app kicks
+        // the offload and calls sync() in parallel, and without this a returning user who was never asked
+        // to share a newer write type (e.g. .bodyTemperature, #1278) would never get the sheet at all
+        // while `writeVitals` silently drops those samples.
+        await requestNewReadTypesIfNeeded()
+        await requestPendingShareTypesIfNeeded()
         // #1278: never interleave an Apple Health pass with the strap's own history offload. The
         // scenePhase-active block starts `requestSync(.foreground)` and then calls `sync()` in
         // parallel, so while the band is mid-backfill the store is being hydrated chunk-by-chunk and
@@ -423,9 +469,6 @@ final class HealthKitBridge: ObservableObject {
         if isStrapBackfilling() { return }
         syncing = true
         defer { syncing = false }
-        // Before reading: pick up any read type this version added that the user was never asked about
-        // (#949). No-op once the stored signature matches, which is every sync after the first.
-        await requestNewReadTypesIfNeeded()
         guard let store = await repo.storeHandle() else { return }
 
         let cal = Calendar.current
@@ -659,6 +702,7 @@ final class HealthKitBridge: ObservableObject {
         } catch {
             lastError = String(localized: "Apple Health sync failed: \(error.localizedDescription)")
         }
+        refreshNeedsWritePermission()
     }
 
     // MARK: - Write back (NOOP → Health)
@@ -679,6 +723,14 @@ final class HealthKitBridge: ObservableObject {
     /// runs when this floor allows (see `syncFromObserver`).
     private var lastObserverSyncAt: Date?
     private static let observerSyncMinIntervalSeconds: TimeInterval = 60
+
+    /// Last time a foreground sync re-asked for pending share types; nil until the first ask, so the
+    /// first foreground sync always prompts while a type is `.notDetermined`.
+    private var lastShareReRequestAt: Date?
+    /// Floor between foreground share re-requests. HealthKit re-presents the sheet only for types still
+    /// `.notDetermined`, so a dismissed sheet retries on the next allowed foreground sync, while a
+    /// `.sharingDenied` type is never re-asked at all.
+    private static let shareReRequestIntervalSeconds: TimeInterval = 120
 
     /// Write NOOP's strap-derived data into Apple Health: sleep sessions with full stage segments,
     /// the continuous 1-minute heart-rate stream, strap/manual workouts, and the nightly vitals

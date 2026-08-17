@@ -68,6 +68,27 @@ struct SyncTab: View {
                     .buttonStyle(.borderedProminent)
                     .tint(StrandPalette.accent)
                     .disabled(health.auth == .unavailable || health.auth == .entitlementMissing)
+                } else if health.needsWritePermission {
+                    // #1278: HealthKit only auto-presents the permission sheet for types a user has never
+                    // answered, so a granting user (or a legacy user HealthKit won't re-prompt) can be
+                    // authorized overall yet unable to write a newer type like Body Temperature. Offer a
+                    // direct re-request (registers the type with HealthKit even when no sheet is shown —
+                    // exercising a pending write type creates its toggle under Settings › Health › Data
+                    // Access & Devices) and surface the manual path instead of silently dropping samples.
+                    Label("Some write types are off. Request access, or enable them in Settings › Health › Data Access & Devices › NOOP.", systemImage: "exclamationmark.triangle")
+                        .font(StrandFont.footnote)
+                        .foregroundStyle(StrandPalette.statusWarning)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        Task { await health.requestAuthorization() }
+                    } label: {
+                        Label("Request access", systemImage: "link.badge.plus")
+                            .font(StrandFont.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(StrandPalette.statusWarning)
                 }
 
                 Divider().overlay(StrandPalette.hairline)
@@ -93,6 +114,10 @@ struct SyncTab: View {
                 .disabled(health.syncing || health.auth != .authorized)
             }
         }
+        // #1278: a Settings › Health round-trip flips a write toggle while the app is absent, so the
+        // warning ("some write types are off") and its Request-access button would otherwise persist
+        // after access was granted. Recompute the flag from the live share statuses on each visit.
+        .onAppear { health.refreshNeedsWritePermission() }
     }
 
     private var healthStatusLine: String {
