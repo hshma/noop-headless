@@ -616,4 +616,23 @@ public enum Calories {
         let mass = bodyMassKg.flatMap { $0 > 0 ? $0 : nil } ?? 70.0
         return Double(steps) * activeKcalPerStepPerKg * mass
     }
+
+    /// Whole-day RESTING energy (kcal): the revised Harris–Benedict BMR for the profile extended to
+    /// 24 h — the metabolically-passive baseline the day estimator floors every second at, before any
+    /// exercise. This is the quantity that belongs in HealthKit's resting-energy (basal energy
+    /// burned) slot; it is deliberately NOT `estimateDayCalories`, whose total includes the Keytel
+    /// active rate above the day's HR gate and would double-bill exercise under the resting label.
+    ///
+    /// Scales with ALL of its inputs (body mass AND height/age/sex), so it tracks what it claims —
+    /// an identical user at 100 kg reads higher than at 70 kg — and it needs no wear or HR coverage,
+    /// so a watch-free day still gets an honest estimate. Profile fields ≤ 0 fall back to the
+    /// `UserProfile` defaults, like the HR estimators. APPROXIMATE — not laboratory calorimetry, not
+    /// cloud/clinical parity, not medical advice.
+    public static func estimateDayRestingKcal(profile: UserProfile) -> Double {
+        let weightKg = profile.weightKg > 0 ? profile.weightKg : 70.0
+        let heightCm = profile.heightCm > 0 ? profile.heightCm : 170.0
+        let age = profile.age > 0 ? profile.age : 30.0
+        let coeffs = resolveCoeffs(profile.sex)
+        return restingKcalPerS(coeffs, weightKg: weightKg, heightCm: heightCm, age: age) * 86_400.0
+    }
 }

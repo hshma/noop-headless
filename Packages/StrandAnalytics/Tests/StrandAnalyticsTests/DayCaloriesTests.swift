@@ -137,6 +137,29 @@ final class DayCaloriesTests: XCTestCase {
         HRSample(ts: noonUtc + tsOffsetSec, bpm: bpm)
     }
 
+    func testRestingDayEstimateIsHarrisBenedictBMR() {
+        // 24 h at the resting metabolic rate must equal 24 h of the day estimator's BMR floor: the
+        // resting estimate is exactly the all-rest day, by construction. Standard male test subject's
+        // revised Harris–Benedict BMR ≈ 1825 kcal (the same pinned value testSedentaryFullDay uses).
+        let profile = UserProfile(weightKg: 80, heightCm: 180, age: 35, sex: "male")
+        let resting = Calories.estimateDayRestingKcal(profile: profile)
+        XCTAssertEqual(resting, 1825.25, accuracy: 1.0,
+                       "the resting estimate must equal the subject's pinned BMR (~1825 kcal)")
+        let allRestDay = Calories.estimateDayCalories(
+            hrDay(bpm: 55, n: 86_400), profile: profile, hrmax: 185.0, restingHR: 55.0)
+        XCTAssertEqual(resting, allRestDay, accuracy: 1.0,
+                       "an all-rest day must equal the resting estimate")
+    }
+
+    func testRestingDayEstimateTracksBodyMass() {
+        // The estimate must track a varying input: same profile at a heavier body mass reads higher.
+        let light = Calories.estimateDayRestingKcal(
+            profile: UserProfile(weightKg: 70, heightCm: 170, age: 30, sex: "nonbinary"))
+        let heavy = Calories.estimateDayRestingKcal(
+            profile: UserProfile(weightKg: 100, heightCm: 170, age: 30, sex: "nonbinary"))
+        XCTAssertGreaterThan(heavy, light, "BMR must rise with body mass")
+    }
+
     func testAnalyzeDayCaloriesIgnoreAdjacentDayHr() throws {
         // analyzeDay must filter HR to the target UTC day before summing calories — the
         // IntelligenceEngine read window spans ~42h, so adjacent-day HR must NOT inflate the

@@ -155,7 +155,8 @@ final class HealthKitBridge: ObservableObject {
     /// instead of bricking launch, turning a ship-and-crash into a no-op.
     private static let writeDenied: Set<HKQuantityTypeIdentifier> = [.appleSleepingWristTemperature]
     // High-res write-back shares: the continuous 1-minute HR stream, the energy/distance samples
-    // attached to written workouts, and the nightly wrist-temp mean (#1278). Kept out of
+    // attached to written workouts, the daily resting-energy (basal) gap-fill, and the nightly
+    // wrist-temp mean (#1278). Kept out of
     // `quantityWriteIds` so `legacyCoreWriteTypes` (the auth-resume set) stays exactly what pre-update
     // users granted; a returning user triggers the "new types" re-request in
     // `refreshAuthIfPreviouslyGranted`. The wrist-only `.appleSleepingWristTemperature` type is
@@ -163,7 +164,7 @@ final class HealthKitBridge: ObservableObject {
     // PROVISIONAL (per-device anchor + slope, #938); the 5/MG value is exact centidegrees. Written as the
     // worn nightly mean, a relative wrist signal — not a clinical body temperature.
     private static let highResQuantityWriteIds: [HKQuantityTypeIdentifier] = [
-        .heartRate, .activeEnergyBurned, .distanceWalkingRunning, .distanceCycling,
+        .heartRate, .activeEnergyBurned, .basalEnergyBurned, .distanceWalkingRunning, .distanceCycling,
         .bodyTemperature
     ]
 
@@ -782,6 +783,7 @@ final class HealthKitBridge: ObservableObject {
         await attempt { try await writeSleep(sessions: sessions) }
         await attempt { try await writeHeartRate(whoopStore: whoopStore, fromTs: fromTs, nowTs: nowTs) }
         await attempt { try await writeStepDerivedActiveEnergy(fromTs: fromTs, nowTs: nowTs) }
+        await attempt { try await writeRestingEnergy(fromTs: fromTs, nowTs: nowTs) }
         await attempt { try await writeWorkouts(whoopStore: whoopStore, fromTs: fromTs, toTs: nowTs) }
         if let firstError { throw firstError }
         // Advance the throttle on a completed flush only: a nil store above or a failed write must not
@@ -1090,6 +1092,13 @@ final class HealthKitBridge: ObservableObject {
     /// Health rather than stuffing the Move ring with a noisy sub-10 kcal figure.
     private static let activeEnergyMinWriteKcal: Double = 10.0
 
+    /// Minimum foreign (non-NOOP) resting energy a day must already report for the resting gap-fill
+    /// to be skipped (kcal). A device that measured the day at all (an Apple Watch, a fitness app)
+    /// reports at BMR magnitude — hundreds of kcal even for a partial day — so anything this low is
+    /// genuinely empty. Mirrors `activeEnergyGapFillFloorKcal` so both gap-fills share one skip
+    /// discipline.
+    private static let restingEnergyGapFillFloorKcal: Double = 25.0
+
     /// GAP-FILL a day's Apple Health active energy from its own step count.
     ///
     /// A watch-free iPhone reports almost no `activeEnergyBurned` — the iPhone's Motion & Fitness
@@ -1170,6 +1179,125 @@ final class HealthKitBridge: ObservableObject {
             HKQuery.predicateForObjects(withMetadataKey: HKMetadataKeyExternalUUID, allowedValues: keys),
         ])
         _ = try? await self.store.deleteObjects(of: type, predicate: pred)
+        try await self.store.save(candidates)
+    }
+
+    /// GAP-FILL a day's Apple Health resting energy (basal energy burned) from the anthropometric
+    /// BMR estimate.
+    ///
+    /// A watch-free iPhone reports almost no `basalEnergyBurned` — the Resting Energy ring stays
+    /// empty without an Apple Watch (or other tracker) writing it. For each civil day in the window
+    /// whose FOREIGN resting energy is below `restingEnergyGapFillFloorKcal`, award the revised
+    /// Harris–Benedict BMR × 24 h for the profile (`Calories.estimateDayRestingKcal`). Body mass is
+    /// Health's own latest-of-day reading across the window (the 70 kg fallback the step-derived
+    /// estimate uses); height/age/sex fall back to the `UserProfile` defaults, which is what an iOS
+    /// user without profile-derived body settings carries. A day that already reports resting energy
+    /// (an Apple Watch wore it, or a fitness app logged it) is SKIPPED, so NOOP's estimate can never
+    /// double-count or overwrite real, device-measured resting energy.
+    ///
+    /// Dedup: one sample per civil day, `HKMetadataKeyExternalUUID =
+    /// noop:<noopDeviceId>:resting_kcal:<day>`, delete-then-write scoped to our own source — the
+    /// vitals/energy discipline. The sample spans the full local civil day (today clamped to now,
+    /// never future-dated) so Health sums it into that day's Resting Energy ring as one cumulative
+    /// batch; re-running a pass recomputes the same keys.
+    ///
+    /// The estimate is APPROXIMATE (anthropometric; not laboratory calorimetry or cloud/clinical
+    /// parity). Written only as a gap-fill, so the honest label is "estimated from your body
+    /// measurements".
+    private func writeRestingEnergy(fromTs: Int, nowTs: Int) async throws {
+        guard let type = HKQuantityType.quantityType(forIdentifier: .basalEnergyBurned),
+              store.authorizationStatus(for: type) == .sharingAuthorized else { return }
+        let now = Date()
+        guard let start = Calendar.current.date(
+            byAdding: .day, value: -1,
+            to: Calendar.current.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(fromTs)))
+        ) else { return }
+
+        // Foreign basal per day — OVERLAP-aware on purpose. `predicateForSamples(withStart:end:
+        // options:)` without options matches `end >= start && start < end` (Apple docs), and the
+        // stats-collect used `.strictStartDate`, which drops any sample that BEGINS before the
+        // window — e.g. a manually logged baseline or BMR that spans many days. The Health app
+        // attributes such a sample to EVERY day it covers, so emptiness must be judged the same
+        // way: count a foreign sample for every civil day it touches, clamped to the window.
+        var restingByDay: [String: Double] = [:]
+        let overlapPred = NSPredicate(format: "%K >= %@ AND %K < %@",
+                                      HKPredicateKeyPathEndDate, start as NSDate,
+                                      HKPredicateKeyPathStartDate, now as NSDate)
+        let foreignPred = NSCompoundPredicate(andPredicateWithSubpredicates: [
+            overlapPred, Self.notNoopAuthored,
+        ])
+        let restingOk = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            let q = HKSampleQuery(sampleType: type, predicate: foreignPred,
+                                  limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, samples, error in
+                guard error == nil, let samples else { cont.resume(returning: false); return }
+                for case let s as HKQuantitySample in samples {
+                    let kcal = s.quantity.doubleValue(for: .kilocalorie())
+                    var cursor = Calendar.current.startOfDay(for: max(s.startDate, start))
+                    let last = min(s.endDate, now)
+                    while cursor < last {
+                        let day = HealthKitBridge.dayString(cursor)
+                        restingByDay[day, default: 0] += kcal
+                        guard let next = Calendar.current.date(byAdding: .day, value: 1, to: cursor) else { break }
+                        cursor = next
+                    }
+                }
+                cont.resume(returning: true)
+            }
+            self.store.execute(q)
+        }
+        var massByDay: [String: Double] = [:]
+        let massOk = await collect(.bodyMass, unit: .gramUnit(with: .kilo), start: start, end: now, op: .discreteMostRecent) {
+            massByDay[$0] = $1
+        }
+        // A FAILED read must not be mistaken for "no resting energy": that would fabricate BMR rows
+        // over genuine watch data after a broken query. Bail the whole pass.
+        guard restingOk else { return }
+        // Latest-of-day body mass across the window (most recent civil day wins); 70 kg when the
+        // user keeps no weight in Health — the same fallback the step-derived and HR estimators use.
+        let bodyMassKg = massByDay.keys.sorted().last.flatMap { massByDay[$0] } ?? 70.0
+        let profile = UserProfile(weightKg: bodyMassKg)   // height/age/sex → UserProfile defaults
+
+        // A watch-free iPhone reports ZERO foreign basal samples, so `restingByDay` is empty — a
+        // gap-fill that iterated the dictionary would skip exactly the empty days it exists for.
+        // Walk the window one civil day at a time (key format matches `collect`'s bucketing) and
+        // treat a day with no samples as empty.
+        var candidates: [HKQuantitySample] = []
+        var allKeys: [String] = []
+        var dayStart = start
+        while dayStart <= now {
+            let day = HealthKitBridge.dayString(dayStart)
+            let existing = restingByDay[day] ?? 0
+            let key = "noop:\(noopDeviceId):resting_kcal:\(day)"
+            allKeys.append(key)
+            if existing >= Self.restingEnergyGapFillFloorKcal {
+                // Real, device-measured resting energy now exists for this day — RETRACT any
+                // gap-fill this app parked here earlier (self-healing: a late-arriving Watch
+                // sync must end the day with the real value, not ours + theirs).
+                continue
+            }
+            let kcal = Calories.estimateDayRestingKcal(profile: profile)
+            let dayEnd = Calendar.current.date(byAdding: .day, value: 1, to: dayStart) ?? now
+            let end = min(dayEnd, now)   // today: span [midnight, now], never future-dated
+            if end > dayStart {
+                candidates.append(HKQuantitySample(
+                    type: type,
+                    quantity: .init(unit: .kilocalorie(), doubleValue: kcal),
+                    start: dayStart, end: end,
+                    metadata: [HKMetadataKeyExternalUUID: key]))
+            }
+            guard let next = Calendar.current.date(byAdding: .day, value: 1, to: dayStart) else { break }
+            dayStart = next
+        }
+
+        // Delete OUR OWN samples for every window day, then save the gap-fill for the days still
+        // empty: yesterday's placeholder on a day that now reports real resting energy is withdrawn
+        // by this same pass (the retract above), so a duplicate can never persist past a sync.
+        let pred = NSCompoundPredicate(andPredicateWithSubpredicates: [
+            HKQuery.predicateForObjects(from: HKSource.default()),
+            HKQuery.predicateForObjects(withMetadataKey: HKMetadataKeyExternalUUID, allowedValues: allKeys),
+        ])
+        _ = try? await self.store.deleteObjects(of: type, predicate: pred)
+        guard !candidates.isEmpty else { return }
         try await self.store.save(candidates)
     }
 
