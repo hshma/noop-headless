@@ -637,4 +637,27 @@ object Calories {
         }
         return totalKcal
     }
+
+    /**
+     * Step-derived ACTIVE-energy rule of thumb (~0.0005 kcal per step per kg of body mass — the
+     * Hatano-distance figure behind "10,000 steps ≈ 350 kcal for a 70 kg person").
+     *
+     * Deliberately NOT the HR model: a walking-equivalent estimate used only to GAP-FILL Health
+     * days that report no active energy of their own, so it can never be credited beside
+     * HR-derived exercise energy. Scales linearly with steps AND body mass, so it tracks the very
+     * input it claims. APPROXIMATE — not laboratory calorimetry, not cloud/clinical parity.
+     * Byte-identical to `Calories.estimateDayActiveKcalFromSteps` in the Swift twin.
+     */
+    const val ACTIVE_KCAL_PER_STEP_PER_KG = 0.0005
+
+    /**
+     * Estimated whole-day ACTIVE kcal from a day's step total, scaled by body mass. Zero steps → 0.
+     * A null/non-positive body mass falls back to 70 kg, mirroring the profile defaults the HR
+     * estimators carry inside.
+     */
+    fun estimateDayActiveKcalFromSteps(steps: Int, bodyMassKg: Double?): Double {
+        if (steps <= 0) return 0.0
+        val mass = bodyMassKg?.takeIf { it > 0 } ?: 70.0
+        return steps * ACTIVE_KCAL_PER_STEP_PER_KG * mass
+    }
 }

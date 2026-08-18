@@ -781,6 +781,7 @@ final class HealthKitBridge: ObservableObject {
         await attempt { try await writeVitals(whoopStore: whoopStore, days: days, sessions: sessions) }
         await attempt { try await writeSleep(sessions: sessions) }
         await attempt { try await writeHeartRate(whoopStore: whoopStore, fromTs: fromTs, nowTs: nowTs) }
+        await attempt { try await writeStepDerivedActiveEnergy(fromTs: fromTs, nowTs: nowTs) }
         await attempt { try await writeWorkouts(whoopStore: whoopStore, fromTs: fromTs, toTs: nowTs) }
         if let firstError { throw firstError }
         // Advance the throttle on a completed flush only: a nil store above or a failed write must not
@@ -1071,6 +1072,99 @@ final class HealthKitBridge: ObservableObject {
                 throw error
             }
         }
+    }
+
+    /// Minimum foreign (non-NOOP) active energy a day must already report for the gap-fill to be
+    /// skipped (kcal). Apple Health without an Apple Watch or other fitness tracker records
+    /// essentially zero; genuine exercise energy sits well above this. `collect` reads it with the
+    /// `notNoopAuthored` predicate, so NOOP's own step-derived (and workout) energy never counts
+    /// here — a re-run never gates itself off.
+    private static let activeEnergyGapFillFloorKcal: Double = 25.0
+    /// The smallest step-derived estimate worth writing (kcal). A near-sedentary day stays empty in
+    /// Health rather than stuffing the Move ring with a noisy sub-10 kcal figure.
+    private static let activeEnergyMinWriteKcal: Double = 10.0
+
+    /// GAP-FILL a day's Apple Health active energy from its own step count.
+    ///
+    /// A watch-free iPhone reports almost no `activeEnergyBurned` — the iPhone's Motion & Fitness
+    /// step data is there, but the Move ring stays ~empty without an Apple Watch exercising it.
+    /// For each civil day in the window whose FOREIGN active energy is below
+    /// `activeEnergyGapFillFloorKcal`, award a distance-based estimate derived from that day's OWN
+    /// Health step total, scaled by body mass (~0.0005 kcal/step/kg — the "10k steps ≈ 350 kcal
+    /// for 70 kg" figure). A day that already reports energy (an Apple Watch walked/ran it, or a gym
+    /// app logged it) is SKIPPED, so NOOP's estimate can never double-count or overwrite real,
+    /// HR-derived exercise energy.
+    ///
+    /// The estimate intentionally uses Health's own `stepCount` (not the strap's motion-tick
+    /// estimate): this is a Health→Health reconciliation, works even when the strap is off-wrist,
+    /// and reflects exactly what Health itself would credit a day's walking.
+    ///
+    /// Dedup: one sample per civil day, `HKMetadataKeyExternalUUID =
+    /// noop:<noopDeviceId>:active_kcal_steps:<day>`, delete-then-write scoped to our own source —
+    /// the vitals discipline. The sample spans the full local civil day (today clamped to now, never
+    /// future-dated) so Health sums it into that day's Move ring as one cumulative batch. Re-running
+    /// a pass recomputes the same keys, and today's partial total heals as the day fills.
+    ///
+    /// Estimates are APPROXIMATE (walking-equivalent; not laboratory calorimetry or cloud/clinical
+    /// parity). Written only as a gap-fill, so the honest label is "estimated from your step count".
+    private func writeStepDerivedActiveEnergy(fromTs: Int, nowTs: Int) async throws {
+        guard let type = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
+              store.authorizationStatus(for: type) == .sharingAuthorized else { return }
+        let now = Date()
+        guard let start = Calendar.current.date(
+            byAdding: .day, value: -1,
+            to: Calendar.current.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(fromTs)))
+        ) else { return }
+
+        // Window reads through the shared day-bucketed `collect` (foreign sources only).
+        var stepsByDay: [String: Double] = [:]
+        let stepsOk = await collect(.stepCount, unit: .count(), start: start, end: now, op: .cumulativeSum) {
+            stepsByDay[$0] = $1
+        }
+        var energyByDay: [String: Double] = [:]
+        let energyOk = await collect(.activeEnergyBurned, unit: .kilocalorie(), start: start, end: now, op: .cumulativeSum) {
+            energyByDay[$0] = $1
+        }
+        var massByDay: [String: Double] = [:]
+        let massOk = await collect(.bodyMass, unit: .gramUnit(with: .kilo), start: start, end: now, op: .discreteMostRecent) {
+            massByDay[$0] = $1
+        }
+        // A FAILED read must not be mistaken for "no energy / no steps": that would let NOOP write
+        // over genuine watch data or fabricate calories after a broken query. Bail the whole pass.
+        guard stepsOk, energyOk else { return }
+        // Latest-of-day body mass across the window (most recent civil day wins); 70 kg when the
+        // user keeps no weight in Health — the same fallback the profile-default HR estimators use.
+        let bodyMassKg = massByDay.keys.sorted().last.flatMap { massByDay[$0] } ?? 70.0
+
+        var candidates: [HKQuantitySample] = []
+        var keys: [String] = []
+        for day in Set(stepsByDay.keys).union(energyByDay.keys).sorted() {
+            let existing = energyByDay[day] ?? 0
+            guard existing < Self.activeEnergyGapFillFloorKcal,
+                  let dayStart = HealthKitBridge.date(from: day) else { continue }
+            let steps = Int(stepsByDay[day] ?? 0)
+            let kcal = Calories.estimateDayActiveKcalFromSteps(steps, bodyMassKg: bodyMassKg)
+            guard kcal >= Self.activeEnergyMinWriteKcal else { continue }
+            let dayEnd = Calendar.current.date(byAdding: .day, value: 1, to: dayStart) ?? now
+            let end = min(dayEnd, now)   // today: span [midnight, now], never future-dated
+            guard end > dayStart else { continue }
+            let key = "noop:\(noopDeviceId):active_kcal_steps:\(day)"
+            candidates.append(HKQuantitySample(
+                type: type,
+                quantity: .init(unit: .kilocalorie(), doubleValue: kcal),
+                start: dayStart, end: end,
+                metadata: [HKMetadataKeyExternalUUID: key]))
+            keys.append(key)
+        }
+        guard !candidates.isEmpty else { return }
+
+        // Delete-then-write, scoped to our own source — the vitals/energy discipline.
+        let pred = NSCompoundPredicate(andPredicateWithSubpredicates: [
+            HKQuery.predicateForObjects(from: HKSource.default()),
+            HKQuery.predicateForObjects(withMetadataKey: HKMetadataKeyExternalUUID, allowedValues: keys),
+        ])
+        _ = try? await self.store.deleteObjects(of: type, predicate: pred)
+        try await self.store.save(candidates)
     }
 
     /// Reverse of `sportName`: NOOP's sport label → the `HKWorkoutActivityType` written to Health.

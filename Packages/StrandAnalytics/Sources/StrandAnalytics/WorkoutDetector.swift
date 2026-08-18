@@ -596,4 +596,24 @@ public enum Calories {
         }
         return totalKcal
     }
+
+    /// Step-derived ACTIVE-energy rule of thumb (~0.0005 kcal per step per kg of body mass — the
+    /// Hatano-distance figure behind "10,000 steps ≈ 350 kcal for a 70 kg person").
+    ///
+    /// Deliberately NOT the HR model: this is a walking-equivalent estimate used only to GAP-FILL
+    /// Apple Health days that report no active energy of their own (a watch-free iPhone records
+    /// almost none), so it can never be credited beside HR-derived exercise energy. It scales
+    /// linearly with steps AND body mass — a 100 kg user's 20,000-step day reads ~1000 kcal, a
+    /// near-sedentary day reads near zero — so it tracks the very input it claims (a constant
+    /// would not). APPROXIMATE — not laboratory calorimetry, not cloud/clinical parity.
+    public static let activeKcalPerStepPerKg: Double = 0.0005
+
+    /// Estimated whole-day ACTIVE kcal from a day's step total, scaled by body mass. Zero steps →
+    /// 0. A nil/non-positive body mass falls back to 70 kg, mirroring the profile defaults the HR
+    /// estimators carry inside.
+    public static func estimateDayActiveKcalFromSteps(_ steps: Int, bodyMassKg: Double?) -> Double {
+        guard steps > 0 else { return 0 }
+        let mass = bodyMassKg.flatMap { $0 > 0 ? $0 : nil } ?? 70.0
+        return Double(steps) * activeKcalPerStepPerKg * mass
+    }
 }
