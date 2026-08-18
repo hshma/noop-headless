@@ -55,7 +55,7 @@ unchanged from upstream's hard constraints.
 
 - **Remotes:** `upstream` → `https://github.com/ryanbr/noop` (tracks `upstream/main`).
 - **`main` (local)** = upstream main. Currently at `d4b7cc8a` = **Release 10.1.0**.
-- **`local` (local)** = the fork / development branch. Currently at `ae9ed0df`.
+- **`local` (local)** = the fork / development branch. Currently at `ec67f8a8`.
 
 History chain:
 
@@ -66,7 +66,14 @@ d4b7cc8a  (upstream/main, main)  Release 10.1.0: add to AltStore source
     v
 3163dfdc  local snapshot: headless iOS + vitals wake offset   <- fork base (~10.0.0-era + headless work)
     +  d4b7cc8a
-    = ae9ed0df  merge upstream/main (10.1.0) into local        <- HEAD of `local`
+    = ae9ed0df  merge upstream/main (10.1.0) into local
+        |
+        | (earlier fork commits, not shown)
+        v
+    734a61f3  Publish nightly wrist-temperature mean to Apple Health
+    be980611  Defer Apple Health sync while the strap is mid-backfill
+    f62ff901  Make body-temperature write authorization actually fire and clear
+    ec67f8a8  Award step-derived active calories into Apple Health's energy gaps   <- HEAD of `local`
 ```
 
 Because the fork started as an unrelated history snapshot, the first upstream merge had to be forced
@@ -74,7 +81,10 @@ with `--allow-unrelated-histories`. **That is done.** From now on, a new upstrea
 normal `git merge` (see §7) — no special flag needed.
 
 `local` = fork base (`3163dfdc`) + upstream 10.1.0 (`d4b7cc8a`), resolved and committed as
-`ae9ed0df`. Working tree is clean. `MARKETING_VERSION` is **10.1.0** (adopted from upstream).
+`ae9ed0df`, then fork feature commits on top to `ec67f8a8` (the four newest — the Apple Health
+wrist-temp + active-calorie work — are in the chain above). Working tree is clean (ignoring the
+build-generated `.xcstrings`/entitlements churn, which is reverted before each commit).
+`MARKETING_VERSION` is **10.1.0** (adopted from upstream).
 
 ---
 
@@ -93,7 +103,8 @@ normal `git merge` (see §7) — no special flag needed.
 ### 3.2 Headless app files kept "ours" on merge
 These files carry fork-specific intent and are deliberately **not** taken from upstream on a merge
 (they are in the "keep ours" bucket — see §7):
-- `StrandiOS/App/StrandiOSApp.swift` (shell; wires `healthWriteBack`, `scenePhase` sync, no HealthKit request on launch)
+- `StrandiOS/App/StrandiOSApp.swift` (shell; wires `healthWriteBack`, `isStrapBackfilling`, `scenePhase`
+  sync, and the foreground `.notDetermined`-only share re-request — §3.12)
 - `StrandiOS/App/RootTabView.swift` (iOS tab shell)
 - `StrandiOS/App/HeadlessTabViews.swift` (**local-only**; not in upstream)
 - `StrandiOS/System/NOOPAppIntents.swift`
@@ -263,8 +274,55 @@ just mirrors the shared code):
     the Android twin's cadence. The old `keepAliveTick % 2 == 0` GET_BATTERY_LEVEL in the keep-alive tick
     was removed (the funnel now owns the 4.0 poll; keeping both doubled the cadence). Pending seeds are
     cancelled on disconnect (`batterySeedWorkItem?.cancel()`, ~4761).
-  - Upstream has **no** equivalent; this is fork iOS-side only, no Android twin. On a merge, watch for
-    upstream re-adding a keep-alive-side 4.0 battery poll or re-introducing a bare 0x2A19 read for WHOOP 4.
+- Upstream has **no** equivalent; this is fork iOS-side only, no Android twin. On a merge, watch for
+     upstream re-adding a keep-alive-side 4.0 battery poll or re-introducing a bare 0x2A19 read for WHOOP 4.
+
+### 3.12 Nightly wrist-temperature to Apple Health + mid-backfill defer + legacy share re-request (fork — iOS)
+The fork publishes the WHOOP strap's worn nightly skin-temperature mean into Apple Health
+(`734a61f3`, `be980611`, `f62ff901`), the current signature write workstream:
+
+- **Analytics persist (both platforms):** `IntelligenceEngine.swift` (~1351) persists the wear-gated
+  nightly absolute mean (°C) to metricSeries as `skin_temp_mean` under the `-noop` computed device id;
+  the Kotlin twin `IntelligenceEngine.kt` persists the same key. No schema migration (existing EAV).
+- **The write (`writeVitals`, HealthKitBridge):** a `.bodyTemperature` sample (degreeCelsius,
+  delete-then-write keyed `noop:<id>:bodyTemperature:<day>`, stamped `wake − 30 min` like the other
+  vitals). `.appleSleepingWristTemperature` is Apple-Watch-reserved (the `writeDenied` #1366 crash
+  guard), so `.bodyTemperature` is the writable slot. WHOOP 4.0 values are **provisional** (per-device
+  anchor + slope, #938); 5/MG is exact centidegrees. Written as wrist-relative, never clinical.
+- **Mid-backfill defer:** `isStrapBackfilling` closure on the bridge (default `{ false }`), wired in
+  `StrandiOSApp` to `model?.live.backfilling`; `sync(days:)` **and** `writeBackAfterNewData()` return
+  early while true, so an Apple Health pass never races the chunk-by-chunk history offload (the #1021
+  write race, read side).
+- **Legacy share re-request:** a pre-update Health grant never asked for `.bodyTemperature` on its
+  WRITE side, so it stayed `.notDetermined`. `requestPendingShareTypesIfNeeded()` (HealthKitBridge
+  ~227) re-asks at foreground entry and at the **top** of `sync()` — auth asks run BEFORE the backfill
+  gate because they never touch the store — throttled 120 s, counting ONLY `.notDetermined` write
+  types. A `.sharingDenied` type is an answered "no" HealthKit never re-promotes and `writeVitals`
+  already skips silently, so it must not keep the request alive (a permanently-useless "Request
+  access" button). `needsWritePermission` (`refreshNeedsWritePermission`, ~69) is explicit `@Published`
+  state recomputed on each auth/request/write path and on Sync-card `.onAppear` — SwiftUI cannot
+  observe `authorizationStatus(for:)` directly.
+
+### 3.13 Step-derived active-calorie gap-fill into Apple Health (fork — iOS)
+A watch-free iPhone records its step total (Motion & Fitness) but reports almost no
+`activeEnergyBurned`, so the Move ring sits ~empty without an Apple Watch. `ec67f8a8` adds a gap-fill
+that awards those days an estimate derived from the day's **own Health step count**:
+
+- **Formula (both platforms):** `Calories.estimateDayActiveKcalFromSteps(steps:bodyMassKg:)` in
+  StrandAnalytics — `kcal = steps × 0.0005 × bodyMassKg` (Hatano, "10k steps ≈ 350 kcal for a 70 kg
+  person") — with a byte-identical Kotlin twin in `WorkoutDetector.kt`'s `Calories`. Pinned by matching
+  `StepCaloriesTests` / `StepCaloriesTest` literals (the parity contract).
+- **The write (`writeStepDerivedActiveEnergy`, HealthKitBridge ~1110, part of `writeBack`):** reads the
+  window's FOREIGN steps, active energy and latest body mass via the shared `collect()`
+  (`notNoopAuthored`, so NOOP's own energy never gates it), then for each civil day whose foreign
+  `.activeEnergyBurned` < 25 kcal writes ONE `.activeEnergyBurned` sample spanning the day (today
+  clamped to now, never future-dated). Estimates < 10 kcal are skipped; a FAILED read bails the whole
+  pass rather than filling over real data. Dedup key `noop:<id>:active_kcal_steps:<day>`,
+  delete-then-write source-scoped, so re-runs recompute the same keys and today's partial total heals.
+- **Gap-fill only by design:** a day that already reports energy (Apple Watch, gym apps) is left
+  untouched — the estimate can never double-count or overwrite real HR-derived exercise energy.
+- Write path is iOS-only (Apple API). The formula twin satisfies the analytics parity rule; there is
+  no store schema/`.noopbak` change.
 
 ---
 
@@ -273,51 +331,58 @@ just mirrors the shared code):
 Everything below is in `StrandiOS/Health/HealthKitBridge.swift` (line numbers approximate at time of
 writing).
 
-### Data points written to Health (4 features, each gated on its own type's `sharingAuthorized`)
-1. **Sleep** — `writeSleep` (`~754`): `.sleepAnalysis` category samples per bridged night: one
+### Data points written to Health (each feature gated on its own type's `sharingAuthorized`)
+1. **Sleep** — `writeSleep` (`~911`): `.sleepAnalysis` category samples per bridged night: one
    `.inBed` + one **per stage segment** (`deep→.asleepDeep`, `rem→.asleepREM`, `light→.asleepCore`,
    `wake→.awake`; no timing → `.asleepUnspecified`). Naps stay separate entries.
-2. **Continuous HR** — `writeHeartRate` (`~815`): `.heartRate` **1-minute mean samples** (the same
+2. **Continuous HR** — `writeHeartRate` (`~972`): `.heartRate` **1-minute mean samples** (the same
    60 s `hrBuckets` the charts plot). First run backfills ~14 days (~20k samples, chunked 5000/save);
    afterwards only the **last 48 h rewrite window** past a forward-only cursor
    (`hkHRWriteCursor.v1.<deviceId>`).
-3. **Workouts** — `writeWorkouts` (`~867`): one `HKWorkoutBuilder` per strap/manual workout with
+3. **Workouts** — `writeWorkouts` (`~1024`): one `HKWorkoutBuilder` per strap/manual workout with
    sport→`HKWorkoutActivityType`; attaches `.activeEnergyBurned` (kcal>0) and a distance sample
    (`.distanceWalkingRunning`/`.distanceCycling` by sport). **Skips** `apple-health`-sourced workouts
    (no echo-backs).
-4. **Nightly vitals** — `writeVitals` (`~654`): one instantaneous sample per day (`wake − 30 min`
+4. **Nightly vitals** — `writeVitals` (`~796`): one instantaneous sample per day (`wake − 30 min`
    where the day has a sleep session; **noon only when the day has no detected wake/sleep**), from
    computed (`-noop`) dailies union imported (`noopDeviceId`) rows (imported override):
    - `.restingHeartRate` (bpm)
    - `.heartRateVariabilitySDNN` — genuine SDNN (`avgSdnn`) when present, RMSSD `avgHrv` fallback
    - `.oxygenSaturation` (0–1)
    - `.respiratoryRate` (breaths/min)
+   - `.bodyTemperature` (°C, from the persisted `skin_temp_mean`) — the §3.12 fork addition
+5. **Step-derived active energy** — `writeStepDerivedActiveEnergy` (`~1110`, §3.13): one
+   `.activeEnergyBurned` sample per day, but only GAP-FILLED — days whose FOREIGN active energy is
+   already ≥ `activeEnergyGapFillFloorKcal` (25) or whose estimate is `< activeEnergyMinWriteKcal`
+   (10) are skipped.
 
-Write sets: `quantityWriteIds` = RHR/HRV/O₂/Resp (`~118`); `highResQuantityWriteIds` = HR + energy +
-distances (`~134`); `writeDenied` filters `.appleSleepingWristTemperature` (`~130`). Everything in
-`quantityReadIds` (steps, VO₂max, body comp, water, caffeine…) is **read-only** — never written back.
+Write sets: `quantityWriteIds` = RHR/HRV/O₂/Resp (`~144`); `highResQuantityWriteIds` = HR stream +
+energy + distances (`~165`); `writeDenied` filters `.appleSleepingWristTemperature` (`~156`).
+`.bodyTemperature` sits in `highResQuantityWriteIds` (nightly temp export) **and** `quantityReadIds`
+(Watch-temp import); `.stepCount` is read in `quantityReadIds` and consumed by the step-derived
+active-energy gap-fill. The rest of `quantityReadIds` (VO₂max, body comp, water, caffeine…) is
+**read-only** import — never written back.
 
 ### When / frequency
-The **only** outbound trigger is `writeBackAfterNewData()` (`~586`), wired from `model.healthWriteBack`
-(`StrandiOSApp.swift:49`) into `AppModel.refreshAfterCompletedBackfill()` (`AppModel.swift:568`). It
-fires whenever a strap backfill completes and stamps new data (the debounced `lastSyncedAt` sink,
-`AppModel.swift:351–359`, 2 s after the last `HISTORY_COMPLETE` slice). Sources:
-- app foregrounded (`scenePhase == .active` requests `.foreground` sync)
-- 900 s (15 min) periodic backfill tick (`BLEManager.backfillIntervalSeconds`)
-- **background catch-up windows** (§3.10): the `BackgroundSync` BGAppRefresh handler runs the same
-  `requestSync(.background)` → `lastSyncedAt` → `writeBackAfterNewData()` chain, then calls `health.sync()`
-  via `HealthSyncRefreshCoordinator` (StrandiOSApp's post-sync closure), so a background pull reaches
-  Health without a reopen
-- reconnects / incidental syncs; **background offloads** work too — `refreshAuthIfPreviouslyGranted()`
-  (`~592`) makes them run even with `auth == .unknown`.
+Outbound writes happen from two funnels, both behind the `isStrapBackfilling()` defer (§3.12) and the
+foreground 30 s write throttle:
+- **`writeBackAfterNewData()`** (`~673`), wired from `model.healthWriteBack` (`StrandiOSApp.swift:49`)
+  into `AppModel.refreshAfterCompletedBackfill()` (`AppModel.swift:550`). Fires whenever a strap
+  backfill completes and stamps new data (the debounced `lastSyncedAt` sink, `AppModel.swift:353–359`,
+  2 s after the last `HISTORY_COMPLETE` slice). Sources: app foregrounded (`scenePhase == .active`
+  requests `.foreground` sync), the 900 s (15 min) periodic backfill tick
+  (`BLEManager.backfillIntervalSeconds`), **background catch-up windows** (§3.10: `BackgroundSync` runs
+  `requestSync(.background)` → `lastSyncedAt` → `writeBackAfterNewData()`), and reconnects/incidental
+  syncs — **background offloads** work too because `refreshAuthIfPreviouslyGranted()` (~286) resumes a
+  prior grant with `auth == .unknown`.
+- **`sync(days:)`** (`~454`) — the two-way pass (foreground entry, the "Sync now" button,
+  observer wakes) — reads Health into the store **and** finishes with the same `writeBack` before
+  advancing `lastSync`/clearing `lastError`. It also runs the auth machinery first, BEFORE the
+  backfill gate: `requestNewReadTypesIfNeeded()` then `requestPendingShareTypesIfNeeded()` (§3.12).
 
 Each write covers the **last 14 days** (`writeBack(whoopStore:days:14)`) with delete-then-write dedup
 scoped to `HKSource.default()` via `HKMetadataKeyExternalUUID`: vitals per-day, sleep per-fragment,
-workouts per `startTs:sport`; HR only rewrites its 48 h window.
-
-**Inbound only (never write):** the foreground `sync(days: 30)` pass (`StrandiOSApp.swift:105`), the
-"Sync now" button (`AppleHealthView.swift:443`), and the hourly `HKObserverQuery` live delivery
-(`enableLiveDelivery`, `~272`).
+workouts per `startTs:sport`, step-derived energy per-day; HR only rewrites its 48 h window.
 
 ### Known diagnostic finding (do not "fix" casually)
 - **Oxygen saturation never appears in Health for a strap-only user — by design.** On-device scored
@@ -350,7 +415,7 @@ xcodebuild -project Strand.xcodeproj -scheme Strand \
 
 # Pure package tests (fast; no Xcode/strap needed):
 cd Packages/WhoopProtocol && swift build && swift test
-cd Packages/StrandAnalytics && swift test    # includes the HRV collapse suite
+cd Packages/StrandAnalytics && swift test    # includes the HRV collapse + step-calorie suites
 ```
 
 Bounds on the loop: only `WhoopProtocol`/`OuraProtocol` build and test on Linux; everything GRDB-linked
@@ -436,8 +501,13 @@ Watch for upstream having refactored `nextSmartAlarmDate`, the backup-notificati
       poll. Upstream may re-introduce a WHOOP4-only `send(.getBatteryLevel, …)` in keepAliveFire.
    - **project.yml**: confirm the headless target set survived (no APP_GROUP_ID / widget / watch /
      LiveActivity / StrandiOSShared) and `StrandTests` still excludes `WidgetSnapshotTests.swift`.
-   - **HealthKitBridge**: confirm the `wake − 30 min` vitals offset is intact (noon remains the
-     fallback only for no-sleep days) and the `writeDenied` / SDNN bits are present.
+- **HealthKitBridge**: confirm the `wake − 30 min` vitals offset is intact (noon remains the
+      fallback only for no-sleep days) and the `writeDenied` / SDNN bits are present. Also confirm the
+      fork's write set survived: the `.bodyTemperature` nightly export + `skin_temp_mean` persist,
+      the `isStrapBackfilling` defer in both `sync` and `writeBackAfterNewData`, the `.notDetermined`-only
+      `requestPendingShareTypesIfNeeded()` (auth asks BEFORE the backfill gate), and the
+      `writeStepDerivedActiveEnergy` gap-fill — and that upstream didn't re-introduce a stale
+      `.sharingDenied`-counting write-permission gate or a bare `queryAuthorizationStatus`-driven button.
    - **Stripped surfaces**: if upstream adds new widget/watch/LiveActivity/shared files, `git rm` them
      the same way as §3.1.
 
