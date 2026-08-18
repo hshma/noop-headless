@@ -974,8 +974,14 @@ final class HealthKitBridge: ObservableObject {
               store.authorizationStatus(for: type) == .sharingAuthorized else { return }
         let cursor = UserDefaults.standard.integer(forKey: hrWriteCursorKey)
         let windowStart = cursor > 0 ? max(fromTs, cursor - 48 * 3600) : fromTs
-        let buckets = (try? await whoopStore.hrBuckets(deviceId: noopDeviceId, from: windowStart,
-                                                       to: nowTs, bucketSeconds: 60)) ?? []
+        var byStart: [Int: HRBucket] = [:]
+        for id in repo.importedReadIds {
+            for b in (try? await whoopStore.hrBuckets(deviceId: id, from: windowStart,
+                                                      to: nowTs, bucketSeconds: 60)) ?? [] where byStart[b.ts] == nil {
+                byStart[b.ts] = b
+            }
+        }
+        let buckets = byStart.values.sorted { $0.ts < $1.ts }
         guard !buckets.isEmpty else { return }
 
         let pred = NSCompoundPredicate(andPredicateWithSubpredicates: [
