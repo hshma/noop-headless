@@ -1,8 +1,7 @@
 import Foundation
 
 /// Single source of truth for the in-app "What's New" screen and the expectation-setting copy used
-/// in onboarding. Mirrored byte-for-byte by the Android `AppChangelog.kt` and the repo CHANGELOG.md
-/// so every surface tells the same story.
+/// in onboarding. Mirrored in the repo CHANGELOG.md so every surface tells the same story.
 enum AppChangelog {
 
     /// Bump this when you add a release below. The "What's New" sheet shows automatically when the

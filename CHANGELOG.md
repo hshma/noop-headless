@@ -17,6 +17,21 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
 
 ---
 
+## Unreleased (this fork)
+
+- **The Android client has been removed from this fork.** This repo is now Apple-only: the macOS
+  reference implementation plus the iOS sideload build (`NOOPiOS`), sharing the same Swift packages
+  and analysis code. No Gradle/Kotlin sources ship here, and the default CI validates the Swift
+  packages and the Apple app targets. Release notes below this line are upstream history and still
+  reference Android.
+- **Android claims scrubbed from the shipped UI copy.** The last live user-facing strings that still
+  named Android as a supported platform (the WHOOP 5/MG deep-data and ECG gates, the CSV import/export
+  copy, the smart-wake honesty card, and the backup-validation error) now say Apple platforms only,
+  everywhere the app ships (English plus all translations). Older What's-New entries that describe
+  past Android releases are left as historical notes.
+
+---
+
 ## 9.3.0: Water and caffeine import, honest Effort, and an Oura resting-heart-rate fix (all platforms)
 
 A release about the numbers being right, on top of 9.2.1.
