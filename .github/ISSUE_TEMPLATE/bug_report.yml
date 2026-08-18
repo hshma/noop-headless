@@ -37,7 +37,6 @@ body:
       label: Platform
       options:
         - macOS
-        - Android
         - iOS
     validations:
       required: true
@@ -45,7 +44,7 @@ body:
     id: os_version
     attributes:
       label: OS version
-      description: e.g. macOS 14.5 · Android 15 · iOS 18.5
+      description: e.g. macOS 14.5 · iOS 18.5
     validations:
       required: true
   - type: dropdown

@@ -93,10 +93,9 @@ still the best way to avoid wasted work — it's just not an enforced gate.
 ## Repository layout
 
 The codebase is split into reusable, cross-platform Swift packages plus a thin platform-specific app
-layer. The **macOS app is the reference implementation**; **Android ships as a full app** under
-`android/`, and **iOS was folded into `main` in v1.94** and is a **build-from-source-only target**
-(`NOOPiOS` / `NOOPiOSWidgets`) — no App Store/TestFlight, to keep the project anonymous (see
-[`IOS.md`](IOS.md)). All reuse the same packages where they can.
+layer. The **macOS app is the reference implementation**; **iOS was folded into `main` in v1.94** and
+is a **build-from-source-only target** (`NOOPiOS` / `NOOPiOSWidgets`) — no App Store/TestFlight, to
+keep the project anonymous (see [`IOS.md`](IOS.md)). All reuse the same packages where they can.
 
 ```
 Strand/
@@ -123,7 +122,6 @@ Strand/
 │   ├── Backfill/               # `swift run backfill` — re-runs importers into the on-device DB
 │   └── linux-capture/          # Headless Linux capture workbench (Python/bleak + whoop-decode)
 ├── Fixtures/                   # Sample WHOOP export used by tests
-└── android/                    # Android client — full shipped app (Kotlin/Gradle, separate module)
 ```
 
 ### Where logic belongs
@@ -249,19 +247,14 @@ anonymous, offline, sideloaded project — not a gap to fill with more gates.
 
 - **On every PR (required):** `swift-packages` runs `swift test` for `Packages/**`; `i18n-coverage`
   runs the string audit. These catch the regressions that matter most (protocol/analytics math,
-  storage, i18n) without a device or an Xcode/Gradle app build.
+  storage, i18n) without a device or an Xcode app build.
 - **Disabled by design — you build the app yourself:** `app-build.yml` (app-target compile, iOS needs
-  `macos-26`) and `android.yml` (Android app build) are **off**. So a compile error in **app-target**
-  code (SwiftUI Views, `BLEManager`, `Repository`, a Compose screen) passes every default check.
-  Before you push app-layer changes, compile locally — `xcodebuild … build` /
-  `./gradlew compileFullDebugKotlin` — or dispatch `app-build.yml` on demand.
-- **Gated at release, not per PR:** Android release lint (`lintVitalFullRelease`) runs inside
-  `assembleFullRelease` in the staging/release builds, so lint-fatal issues (e.g. an
-  `ExtraTranslation` in a `values-<lang>` file) surface there. Run `./gradlew lintVitalFullRelease`
-  locally before a release if you touched `res/`.
+  `macos-26`) is **off**. So a compile error in **app-target** code (SwiftUI Views, `BLEManager`,
+  `Repository`) passes every default check. Before you push app-layer changes, compile locally —
+  `xcodebuild … build` — or dispatch `app-build.yml` on demand.
 - **On demand:** `app-build.yml` also runs the `StrandTests` macOS integration suite; dispatch it when
   you change app-target Swift that no package test covers.
-- **Absent on purpose:** dependency/vuln scanning and Android instrumentation/connected tests. The
+- **Absent on purpose:** dependency/vuln scanning. The
   dependency set is small and pinned, there is no server or telemetry, and BLE/offload behavior is
   validated **on a real strap** — compile-success proves nothing about connection behavior.
 
@@ -506,13 +499,11 @@ Schema lives in `Packages/WhoopStore/Sources/WhoopStore/Database.swift` as a **v
   add metric caches (`sleepSession`, `dailyMetric`, `metricSeries`), cursors, and more. Follow the
   same shape and naming.
 - Add a `MigrationTests` case proving the migration applies cleanly on top of the prior version.
-- **Update `schema_oracle.json` in the same PR.** Room (Android) and GRDB (iOS) must agree on the
-  resulting schema, and that agreement is pinned by a shared fixture committed in two byte-identical
-  copies (`Packages/WhoopStore/Tests/WhoopStoreTests/Resources/` and `android/app/src/test/resources/`).
-  `SchemaOracleTests.swift` compares it to GRDB's `PRAGMA table_info`; `SchemaOracleTest.kt` compares it
-  to the schema Room's KSP processor exports. Both fail on a column added to one side only, a column
+- **Update `schema_oracle.json` in the same PR.** The GRDB schema is pinned by a committed fixture
+  (`Packages/WhoopStore/Tests/WhoopStoreTests/Resources/`). `SchemaOracleTests.swift` compares it to
+  GRDB's `PRAGMA table_info`, failing on a column added, a column
   ORDER difference, a type/nullability/DEFAULT change, a primary-key change, an index change, or a new
-  unpinned table — so a migration cannot land until the twin lands with it. A divergence that is
+  unpinned table. A divergence that is
   deliberate must be written into the fixture's `divergenceReasons` with the reason and what closing it
   would cost; the suites also fail on a ledger entry that has stopped being true, so the list can only
   shrink on purpose. Extend the oracle rather than adding a parallel mechanism (same idiom as
@@ -581,16 +572,16 @@ NOOP follows [Semantic Versioning](https://semver.org) — `MAJOR.MINOR.PATCH`:
 
 The three parts are independent counters, **not** decimals: `2.0.10` follows `2.0.9`, and there's no
 "next number after `1.99`" — a new feature line is `2.1.0`, not `1.100`. The marketing version lives
-in `project.yml` (`MARKETING_VERSION`) and `android/app/build.gradle.kts` (`versionName`); the build
-numbers (`CFBundleVersion` / `versionCode`) increment independently on every release.
+in `project.yml` (`MARKETING_VERSION`); the build
+number increments independently on every release.
 
 ---
 
 ## Roadmap
 
 NOOP's logic already lives in cross-platform packages, so most platform work is app-layer wiring
-rather than rewrites of the core. Today the **macOS app is the working reference implementation**
-and **Android ships as a full app**; the items below are planned, experimental, or deferred.
+rather than rewrites of the core. Today the **macOS app is the working reference implementation** and
+**iOS is a build-from-source target**; the items below are planned, experimental, or deferred.
 Contributions toward these are welcome — open an issue to coordinate first.
 
 ### Other platforms
@@ -599,11 +590,6 @@ Contributions toward these are welcome — open an issue to coordinate first.
   `WhoopProtocol/Resources/whoop_protocol.json` and the framing/CRC rules are language-agnostic, so
   the wire behavior is portable; the work is a Windows BLE stack + UI re-implementation that matches
   the shared packages' behavior.
-- **Android (shipped).** A full, native Kotlin/Gradle client lives under `android/`, re-implementing
-  the same wire protocol against Android's BLE stack — it pairs, offloads, persists and scores
-  on-device, and imports WHOOP / Apple Health / Health Connect. Pre-built APKs are in
-  [Releases](https://github.com/ryanbr/noop/releases). Continued real-hardware testing across more devices is always welcome
-  (an emulator can't reach a physical strap).
 - **iOS (build-from-source target on `main`).** iOS was folded into `main` in v1.94 as a first-class
   build-from-source target — the `NOOPiOS` and `NOOPiOSWidgets` schemes (app target plus widgets, a
   Live Activity, and HealthKit), built against current code in Xcode, with CI compiling both macOS and
@@ -612,7 +598,7 @@ Contributions toward these are welcome — open an issue to coordinate first.
   identity), which is at odds with NOOP staying anonymous, so there are no pre-built downloads. Every
   package declares `.iOS(.v16)` and guards UI-framework code with `#if canImport(UIKit)/AppKit`, so
   the shared core and analytics run unmodified — results match macOS. It is newer and less
-  battle-tested than macOS/Android (live BLE on a real iPhone isn't fully validated yet), so
+  battle-tested than macOS (live BLE on a real iPhone isn't fully validated yet), so
   on-hardware testing is especially welcome; [`IOS.md`](IOS.md) is the detailed guide.
 
 ### Deferred ideas

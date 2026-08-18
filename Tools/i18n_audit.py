@@ -484,6 +484,8 @@ def android_strings_xml_gaps() -> dict[str, set[str]]:
     existing values-<locale>/strings.xml. (Doesn't invent missing locale dirs —
     see the audit summary for languages with NO directory at all.)"""
     base_path = ROOT / "android/app/src/main/res/values/strings.xml"
+    if not base_path.exists():
+        return {}
     # <plurals> count too: converting a hand-rolled singular/plural PAIR into one <plurals> would
     # otherwise DROP those keys out of this gate's view entirely, so a locale could silently lose them —
     # fixing the plural model must not open a coverage hole (see #540 for the same class of blind spot).
@@ -574,15 +576,7 @@ CATALOGS = [
         ROOT / "Packages/StrandDesign/Sources/StrandDesign/Resources/Localizable.xcstrings",
     ),
     (
-        [ROOT / "NOOPWatch"],
-        ROOT / "NOOPWatch/Localizable.xcstrings",
-    ),
-    (
-        [ROOT / "NOOPWatchComplications"],
-        ROOT / "NOOPWatchComplications/Localizable.xcstrings",
-    ),
-    (
-        [ROOT / "Strand", ROOT / "StrandiOS", ROOT / "StrandiOSShared", ROOT / "StrandiOSWidgets"],
+        [ROOT / "Strand", ROOT / "StrandiOS"],
         ROOT / "Strand/Resources/Localizable.xcstrings",
     ),
 ]
@@ -1187,7 +1181,10 @@ def ci_check(base_ref: str) -> int:
         elif missing < allowed:
             improved.append(f"{target}: {allowed} -> {missing}")
     base_path = ROOT / "android/app/src/main/res/values/strings.xml"
-    base_keys = set(re.findall(r'<(?:string|plurals) name="([^"]+)"', base_path.read_text(encoding="utf-8")))
+    if base_path.exists():
+        base_keys = set(re.findall(r'<(?:string|plurals) name="([^"]+)"', base_path.read_text(encoding="utf-8")))
+    else:
+        base_keys = set()
     for locale_dir in shipped_android_locale_dirs():
         if locale_dir in ANDROID_LOCALE_DIRS.values():
             continue   # already hard-gated above

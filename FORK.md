@@ -6,8 +6,8 @@ what the fork changes relative to upstream, how to merge and maintain those chan
 factual context (branches, files, HealthKit write-back, build/test walls) needed to continue
 developing without re-deriving it.
 
-Read **`CLAUDE.md`** first for the general project contract (hard scope limits, cross-platform
-parity, migration rules, design-system law, derived-biosignal rule). This file only covers what is
+Read **`CLAUDE.md`** first for the general project contract (hard scope limits, migration rules,
+design-system law, derived-biosignal rule). This file only covers what is
 specific to the fork. Everything on this page is the "what/why/how" of the fork; the upstream rules
 still apply unless this page says otherwise.
 
@@ -16,17 +16,16 @@ still apply unless this page says otherwise.
 This fork is maintained as an **iOS-first, WHOOP-4.0-only** build. When a change touches both
 platforms' or both straps' code:
 
-- **iOS is the only app surface that matters.** macOS and Android build success is *not* required.
-  The macOS `Strand` target and the Android client exist so nothing upstream breaks and so the
-  iOS app can be exercised, but no fork feature is obligated to build there. If a fork change
-  builds on iOS/`NOOPiOS` and somewhere else fails, fix the iOS build — not the other targets.
+- **iOS is the only app surface that matters.** macOS build success is *not* required. The macOS
+  `Strand` target exists so nothing upstream breaks and so the iOS app can be exercised, but no fork
+  feature is obligated to build there. If a fork change builds on iOS/`NOOPiOS` and somewhere else
+  fails, fix the iOS build — not the other targets.
 - **WHOOP 4.0 compatibility is the only requirement.** WHOOP 5/MG firmware-alarm support is
   unconfirmed and out of scope. The 4.0 firmware alarm arm (SET_CLOCK + 9-byte SET_ALARM_TIME) is
   the confirmed, shipped path; 5/MG rev4 stays gated behind `PuffinExperiment` and never needs to
   be implemented or presented.
 - The verification bar for a fork change is: `xcodebuild … -scheme NOOPiOS … build` succeeds, and
-  (where relevant) the change is validated on a real WHOOP 4.0 strap. macOS/Android walls are not
-  blockers.
+  (where relevant) the change is validated on a real WHOOP 4.0 strap. macOS walls are not blockers.
 
 ---
 
@@ -112,7 +111,6 @@ These files carry fork-specific intent and are deliberately **not** taken from u
 - `StrandiOS/Resources/NOOP.entitlements`
 - `.github/workflows/app-build.yml`, `.github/workflows/fork-release.yml`
 - `Config/BundleId.xcconfig`, `Config/BundleIdSecrets.example.xcconfig`
-- `android/gradlew.bat` (fork-local wrapper, otherwise unrelated to iOS)
 - `docs/IOS.md` (headless narrative — kept ours)
 
 ### 3.3 Type relocation to shared locations
@@ -175,9 +173,8 @@ On a merge, `AppModel.swift` is **upstream base + two headless patches** (do not
   `WidgetSnapshot`).
 
 ### 3.7 Adopted from upstream 10.1.0 (not fork-specific, just not to regress on next merge)
-- HRV over-count collapse fix (#1008/#1118/#1331) — present on **both** platforms:
-  Swift `HRVAnalyzer.collapseOverCount`, `RrCoverageVerdict`, `classifyCoverage` (+
-  `HrvCollapseOverCountTests`), Kotlin twin `HrvAnalyzer.kt:512` (+ `HrvCollapseOverCountTest.kt`).
+- HRV over-count collapse fix (#1008/#1118/#1331): `HRVAnalyzer.collapseOverCount`,
+  `RrCoverageVerdict`, `classifyCoverage` (+ `HrvCollapseOverCountTests`).
 - HealthKit #1366 (writeDenied) + SDNN export (see 3.4).
 - PolarProtocol package.
 
@@ -206,7 +203,7 @@ fork **removed that phone-driven alarm entirely** in favour of the native one. T
 app-target edits: `BehaviorStore` (dropped the `phoneBuzz*` trio + keys), `AppModel` (dropped
 `applyPhoneBuzzAlarm` / the repeat-loop / `silencePhoneBuzzStrap` / the phone-buzz backup notification,
 and restored `onSmartAlarmFired` + `handleDoubleTap` to smart-alarm-only), `SmartAlarmView` (macOS)
-and `HeadlessTabViews` (iOS). No schema/`.noopbak` change; no Android twin needed.
+and `HeadlessTabViews` (iOS). No schema/`.noopbak` change.
 
 What remains, per platform:
 - `Strand/App/AppModel.swift` — `applySmartAlarm()` (upstream, arms/disarms the strap firmware alarm +
@@ -246,7 +243,7 @@ same `HealthSyncRefreshCoordinator` stairs the scenePhase handler uses — no re
 - Refactor shared with `.debugexport`: `ScheduledDebugExport`'s private `TaskCompletionGuard` moved to
   `Strand/System/TaskCompletionGuard.swift` (module-level, both handlers use it).
 - Upstream has **no** background-catch-up on iOS (its `fetch` mode is similarly dormant); this is fork
-  iOS-only, no Android twin. Mirror the `BackfillTrigger` addition sink if upstream ever grows one.
+  iOS-only. Mirror the `BackfillTrigger` addition sink if upstream ever grows one.
 
 ### 3.11 Connect-up reliability: devices-list seed + battery-at-connect (fork — iOS only)
 Two headless user-facing fixes in `Strand/BLE/BLEManager.swift`, both iOS-exercisable (macOS `Strand`
@@ -270,20 +267,20 @@ just mirrors the shared code):
     from **every** reconnect flavor (post-bond, already-connected / manual-refresh, start-realtime,
     keep-alive), so a 4.0 that skips the handshake still seeds its battery promptly. Throttled by the
     same `shouldPollWhoop5Battery` rule as the 5/MG read: the first call of a connection always schedules
-    (`lastBatteryReadAt == nil`, reset on disconnect), keep-alive re-seeds at most every ~60 s — matching
-    the Android twin's cadence. The old `keepAliveTick % 2 == 0` GET_BATTERY_LEVEL in the keep-alive tick
+    (`lastBatteryReadAt == nil`, reset on disconnect), keep-alive re-seeds at most every ~60 s.
+    The old `keepAliveTick % 2 == 0` GET_BATTERY_LEVEL in the keep-alive tick
     was removed (the funnel now owns the 4.0 poll; keeping both doubled the cadence). Pending seeds are
     cancelled on disconnect (`batterySeedWorkItem?.cancel()`, ~4761).
-- Upstream has **no** equivalent; this is fork iOS-side only, no Android twin. On a merge, watch for
+- Upstream has **no** equivalent; this is fork iOS-side only. On a merge, watch for
      upstream re-adding a keep-alive-side 4.0 battery poll or re-introducing a bare 0x2A19 read for WHOOP 4.
 
 ### 3.12 Nightly wrist-temperature to Apple Health + mid-backfill defer + legacy share re-request (fork — iOS)
 The fork publishes the WHOOP strap's worn nightly skin-temperature mean into Apple Health
 (`734a61f3`, `be980611`, `f62ff901`), the current signature write workstream:
 
-- **Analytics persist (both platforms):** `IntelligenceEngine.swift` (~1351) persists the wear-gated
-  nightly absolute mean (°C) to metricSeries as `skin_temp_mean` under the `-noop` computed device id;
-  the Kotlin twin `IntelligenceEngine.kt` persists the same key. No schema migration (existing EAV).
+- **Analytics persist:** `IntelligenceEngine.swift` (~1351) persists the wear-gated
+  nightly absolute mean (°C) to metricSeries as `skin_temp_mean` under the `-noop` computed device id.
+  No schema migration (existing EAV).
 - **The write (`writeVitals`, HealthKitBridge):** a `.bodyTemperature` sample (degreeCelsius,
   delete-then-write keyed `noop:<id>:bodyTemperature:<day>`, stamped `wake − 30 min` like the other
   vitals). `.appleSleepingWristTemperature` is Apple-Watch-reserved (the `writeDenied` #1366 crash
@@ -308,10 +305,9 @@ A watch-free iPhone records its step total (Motion & Fitness) but reports almost
 `activeEnergyBurned`, so the Move ring sits ~empty without an Apple Watch. `ec67f8a8` adds a gap-fill
 that awards those days an estimate derived from the day's **own Health step count**:
 
-- **Formula (both platforms):** `Calories.estimateDayActiveKcalFromSteps(steps:bodyMassKg:)` in
+- **Formula:** `Calories.estimateDayActiveKcalFromSteps(steps:bodyMassKg:)` in
   StrandAnalytics — `kcal = steps × 0.0005 × bodyMassKg` (Hatano, "10k steps ≈ 350 kcal for a 70 kg
-  person") — with a byte-identical Kotlin twin in `WorkoutDetector.kt`'s `Calories`. Pinned by matching
-  `StepCaloriesTests` / `StepCaloriesTest` literals (the parity contract).
+  person"). Pinned by the `StepCaloriesTests` literals.
 - **The write (`writeStepDerivedActiveEnergy`, HealthKitBridge ~1110, part of `writeBack`):** reads the
   window's FOREIGN steps, active energy and latest body mass via the shared `collect()`
   (`notNoopAuthored`, so NOOP's own energy never gates it), then for each civil day whose foreign
@@ -321,8 +317,7 @@ that awards those days an estimate derived from the day's **own Health step coun
   delete-then-write source-scoped, so re-runs recompute the same keys and today's partial total heals.
 - **Gap-fill only by design:** a day that already reports energy (Apple Watch, gym apps) is left
   untouched — the estimate can never double-count or overwrite real HR-derived exercise energy.
-- Write path is iOS-only (Apple API). The formula twin satisfies the analytics parity rule; there is
-  no store schema/`.noopbak` change.
+- Write path is iOS-only (Apple API). No store schema/`.noopbak` change.
 
 ---
 
@@ -428,12 +423,12 @@ connection behavior.
 ## 6. Conventions & hard rules (summary — see CLAUDE.md for depth)
 
 - **No server / account / cloud sync / telemetry** — out of scope, period.
-- **Cross-platform parity is the #1 rule**: analytics + stored data must be byte-identical across Swift
-  and Kotlin; change the twin in the same PR. Cross-boundary hashes/dedup keys via platform-neutral
-  algorithms (FNV-1a over UTF-16 code units), never `hashValue`/`hashCode`. `.noopbak` whitelist is a
-  byte-identical contract. Room (Android) and GRDB (iOS) migrations must agree.
-- **Design system is law** — tokens only (`StrandPalette`/`StrandFont` Apple, `Palette`/`Metrics`
-  Android). No hardcoded colors/fonts/spacing.
+- **iOS-only — no platform twin.** There is no Android client anymore; a change applies to the Apple
+  codebase alone. The durable, version-crossing contracts survive: `.noopbak` whitelist keys + JSON
+  kinds stay versioned and tested (only Int/Double/String cross the wire), hashes/dedup keys stored in
+  or read from a backup use a stable algorithm (FNV-1a over UTF-16 code units, never `hashValue`), and
+  GRDB migrations stay versioned + pinned with tests.
+- **Design system is law** — tokens only (`StrandPalette`/`StrandFont`). No hardcoded colors/fonts/spacing.
 - **Migrations**: additive/transactional, versioned, with a test; never mutate an existing migration.
 - **Derived biosignals**: validate against a varying input, not one matched night; land as
   instrumentation or a default-off Experimental toggle — never gate recovery/illness on thin evidence.
@@ -527,8 +522,8 @@ Watch for upstream having refactored `nextSmartAlarmDate`, the backup-notificati
   after a regenerate, if the diff is unwanted, restore with `git checkout -- StrandiOS/Resources/NOOP.entitlements`.
 - **Xcode auto-reformats `.xcstrings`** on build; revert that churn before committing (it needlessly
   bloats the diff).
-- Version bump together: `MARKETING_VERSION` in `project.yml` **and** `versionName` in
-  `android/app/build.gradle.kts`. Parts are counters, not decimals (`2.0.10` follows `2.0.9`).
+- Version bump: `MARKETING_VERSION` in `project.yml`. Parts are counters, not decimals
+  (`2.0.10` follows `2.0.9`).
 - HealthKit vitals invariant to preserve: nightly vitals stamped `wake − 30 min` (`-30 * 60`, wake =
   the sleep session's `endTs`); **noon only** when a day has no detected wake/sleep.
 
@@ -544,14 +539,12 @@ Watch for upstream having refactored `nextSmartAlarmDate`, the backup-notificati
   expressions"); use a statement-level local instead.
 - macOS `StrandTests` (`xcodebuild test`) was historically **not** run for this fork (user-aborted);
   iOS is the verification bar. If you change shared files, still compile the `Strand` (macOS) scheme.
-- Android JVM unit tests run on Linux/macOS without a device; the Android app compiles with
-  `./gradlew compileFullDebugKotlin`.
 
 ---
 
-## 9. The reciprocal rule
+## 9. Working tree state & next workstreams
 
-Any fix/feature that applies to both platforms must be done on **both** Swift and Kotlin in the same
-change (or explicitly say why not) — that includes the HRV collapse and any future Health/analytics
-arithmetic. Android is an independent reimplementation, not a port; never assume a Swift change is
-automatically mirrored.
+The working tree is clean apart from an untracked `.noopbak` export (never committed). Branch HEAD is
+pinned in §2. Keep each workstream as its own revertible commit: BLE work must be validated on a real
+WHOOP 4.0; analytics work lands with a `swift test`; app-target Swift must be compiled locally because
+default CI does not cover the app targets.
