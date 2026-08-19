@@ -802,6 +802,11 @@ final class HealthKitBridge: ObservableObject {
     /// instant when that day has a sleep session — a real timestamp inside the night the value
     /// describes, anchored just before the arm comes off, instead of a fabricated noon. Keys are
     /// unchanged, so re-stamped samples replace their noon ancestors.
+    ///
+    /// Resting HR is the one metric NOT written from the shipped daily row: Health receives the
+    /// Apple-Watch-style figure (`AppleStyleRestingHR` — lowest sustained 30-min in-bed average of
+    /// the strap's raw HR), falling back to the shipped floor only when raw HR can't support it.
+    /// See the #RHR comment at the write site for the rationale.
     private func writeVitals(whoopStore: WhoopStore, days: Int, sessions: [CachedSleepSession]) async throws {
         let cal = Calendar.current
         let to = HealthKitBridge.dayString(Date())
@@ -853,6 +858,38 @@ final class HealthKitBridge: ObservableObject {
             candidates.append(Candidate(type: type, key: key, sample: sample))
         }
 
+        // #RHR (Apple-style): the resting HR Health receives is the way an Apple Watch would have
+        // determined it — correlate the night's raw in-bed HR (the stager's detected spans are the
+        // stillness correlate) and report the LOWEST sustained ~30-minute average
+        // (`AppleStyleRestingHR`), NOT the WHOOP-style 5-min floor NOOP's `restingHr` carries; the
+        // floor is what recovery/strain/charge score from, but it reads lower than a sleeping-HR
+        // app and Health's own figure, so writing it to Health mislabels the night. When the raw
+        // HR can't support the windowed average (imported-only nights with no raw stream, or too
+        // sparse a night), fall back to the shipped floor — never leave a previously-filled ring
+        // empty. The same 60-s bucket read as `writeHeartRate` (measured + weak-optical rows, the
+        // strap's own stream), attributed to the wake day whose span contains each bucket.
+        let fromTs = Int(fromDate.timeIntervalSince1970)
+        let toTs = Int(Date().timeIntervalSince1970)
+        var bucketsByTs: [Int: HRBucket] = [:]
+        for id in repo.importedReadIds {
+            for b in (try? await whoopStore.hrBuckets(deviceId: id, from: fromTs,
+                                                      to: toTs, bucketSeconds: 60)) ?? [] {
+                if bucketsByTs[b.ts] == nil { bucketsByTs[b.ts] = b }
+            }
+        }
+        var spansByDay: [String: [AppleStyleRestingHR.Span]] = [:]
+        for s in sessions where s.endTs > s.effectiveStartTs {
+            spansByDay[HealthKitBridge.dayString(Date(timeIntervalSince1970: TimeInterval(s.endTs))),
+                       default: []].append(.init(start: s.effectiveStartTs, end: s.endTs))
+        }
+        var hrByDay: [String: [(ts: Int, bpm: Double)]] = [:]
+        for b in bucketsByTs.values {
+            for (day, spans) in spansByDay where spans.contains(where: { b.ts >= $0.start && b.ts < $0.end }) {
+                hrByDay[day, default: []].append((b.ts, b.bpm))
+                break
+            }
+        }
+
         for row in rows {
             guard let date = HealthKitBridge.date(from: row.day) else { continue }
             let noon = cal.date(bySettingHour: 12, minute: 0, second: 0, of: date) ?? date
@@ -861,8 +898,11 @@ final class HealthKitBridge: ObservableObject {
             // wake-instant timestamp lands in the gap where measurement ended. The noon fallback (days
             // with no sleep session) is left untouched.
             let at = wakeByDay[row.day]?.addingTimeInterval(-30 * 60) ?? noon
-            if let rhr = row.restingHr {
-                add(.restingHeartRate, HKUnit.count().unitDivided(by: .minute()), Double(rhr), row.day, at)
+            let appleStyleRhr = hrByDay[row.day].flatMap {
+                AppleStyleRestingHR.nightRestingHR(spans: spansByDay[row.day] ?? [], samples: $0)
+            }
+            if let bpm = appleStyleRhr ?? row.restingHr.map(Double.init) {
+                add(.restingHeartRate, HKUnit.count().unitDivided(by: .minute()), bpm, row.day, at)
             }
             // Export the GENUINE SDNN (v31) when present — the strap's `avgHrv` is RMSSD, which HealthKit
             // has no field for, so writing it under `.heartRateVariabilitySDNN` mislabels it. `avgSdnn` is the
