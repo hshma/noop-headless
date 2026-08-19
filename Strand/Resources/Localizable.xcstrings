@@ -74472,6 +74472,9 @@
         }
       }
     },
+    "Firmware" : {
+
+    },
     "Firmware version %@" : {
       "localizations" : {
         "de" : {
@@ -154897,6 +154900,9 @@
           }
         }
       }
+    },
+    "Show firmware" : {
+
     },
     "Show what NOOP is synced from" : {
       "localizations" : {

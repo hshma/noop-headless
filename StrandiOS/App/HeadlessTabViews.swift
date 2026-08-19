@@ -301,6 +301,7 @@ private struct DevicesList: View {
     @State private var renameTarget: PairedDevice?
     @State private var renameDraft = ""
     @State private var removeTarget: PairedDevice?
+    @State private var firmwareTarget: PairedDevice?
 
     private var activeDevices: [PairedDevice] { registry.devices.filter { $0.status != .archived } }
 
@@ -349,6 +350,24 @@ private struct DevicesList: View {
         } message: { device in
             Text("Remove \(device.displayName)? NOOP will stop connecting to it. Its recorded data is kept and you can re-add it any time.")
         }
+        .alert("Firmware",
+               isPresented: Binding(get: { firmwareTarget != nil },
+                                    set: { if !$0 { firmwareTarget = nil } }),
+               presenting: firmwareTarget) { device in
+            Button("OK", role: .cancel) { firmwareTarget = nil }
+        } message: { device in
+            Text(firmwareText(for: device))
+        }
+    }
+
+    /// The strap's firmware build. Prefer the live handshake value (WHOOP 4.0 `fw_harvard` parsed at
+    /// connect); fall back to the last-known persisted value, which is WHOOP-only, so a non-WHOOP
+    /// device (Oura) never inherits it. Mirrors the macOS Devices card's resolution.
+    private func firmwareText(for device: PairedDevice) -> String {
+        if device.status == .active, live.connected, let fw = live.strapFirmware { return fw }
+        if SourceCoordinator.isWhoop(device),
+           let fw = UserDefaults.standard.string(forKey: "noop.lastFirmware") { return fw }
+        return "Unknown — connect once to read it."
     }
 
     private func row(_ device: PairedDevice) -> some View {
@@ -402,6 +421,7 @@ private struct DevicesList: View {
             renameDraft = device.nickname ?? device.displayName
             renameTarget = device
         }
+        Button("Show firmware") { firmwareTarget = device }
         Button("Remove", role: .destructive) { removeTarget = device }
     }
 }
