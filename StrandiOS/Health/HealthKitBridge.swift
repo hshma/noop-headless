@@ -93,6 +93,10 @@ final class HealthKitBridge: ObservableObject {
         for id in HealthKitBridge.quantityReadIds { if let t = HKObjectType.quantityType(forIdentifier: id) { s.insert(t) } }
         if let sleep = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) { s.insert(sleep) }
         s.insert(HKObjectType.workoutType())
+        // Anthropometrics for the resting-energy BMR estimate: height (quantity) is read as a
+        // sample above; date of birth + biological sex are characteristics. Read-only.
+        if let dob = HKObjectType.characteristicType(forIdentifier: .dateOfBirth) { s.insert(dob) }
+        if let sex = HKObjectType.characteristicType(forIdentifier: .biologicalSex) { s.insert(sex) }
         return s
     }
 
@@ -130,6 +134,9 @@ final class HealthKitBridge: ObservableObject {
         // Body composition — READ-ONLY (#20). Imported under the apple-health source like the file
         // importer already ingests; deliberately NOT in quantityWriteIds (we never write these back).
         .bodyMass, .bodyFatPercentage, .leanBodyMass, .bodyMassIndex,
+        // Height — READ-ONLY. Consumed by the resting-energy BMR profile (a 20-year-old male
+        // estimates ~100 kcal/day higher than the fallback profile).
+        .height,
         // Water — READ-ONLY (#949), so drinks logged in a dedicated hydration app (or by a smart bottle)
         // show up without being typed in twice. Lands in the hydration source rather than apple-health,
         // because the hydration screen is what consumes it. Never written back.
@@ -1182,9 +1189,10 @@ final class HealthKitBridge: ObservableObject {
     /// empty without an Apple Watch (or other tracker) writing it. Every civil day in the window
     /// receives the revised Harris–Benedict BMR × 24 h for the profile
     /// (`Calories.estimateDayRestingKcal`). Body mass is Health's own latest-of-day reading across
-    /// the window (the 70 kg fallback the step-derived estimate uses); height/age/sex fall back to
-    /// the `UserProfile` defaults, which is what an iOS user without profile-derived body settings
-    /// carries.
+    /// the window (the 70 kg fallback the step-derived estimate uses); height is Health's latest
+    /// sample, age and biological sex come from Health characteristics (170.0 cm / 30 y / nonbinary
+    /// fall back only when Health has nothing — the `UserProfile` defaults an iOS user without any
+    /// body data carries).
     ///
     /// Deliberately unconditional: the Health app resolves overlapping cumulative samples by source
     /// precedence (Apple Watch/built-in estimates outrank a third-party app for the daily total), so
@@ -1221,7 +1229,28 @@ final class HealthKitBridge: ObservableObject {
         // Latest-of-day body mass across the window (most recent civil day wins); 70 kg when the
         // user keeps no weight in Health — the same fallback the step-derived and HR estimators use.
         let bodyMassKg = massByDay.keys.sorted().last.flatMap { massByDay[$0] } ?? 70.0
-        let profile = UserProfile(weightKg: bodyMassKg)   // height/age/sex → UserProfile defaults
+
+        // Height from Health (latest sample), like body mass — defaults only when absent. Age and
+        // biological sex are Health characteristics read directly: the app has no profile store on
+        // iOS, and estimating against the `UserProfile` defaults (30 y, nonbinary) systematically
+        // under- (younger males) or over- (older females) counts the BMR.
+        var heightByDay: [String: Double] = [:]
+        let heightOk = await collect(.height, unit: HKUnit(from: "cm"), start: start, end: now, op: .discreteMostRecent) {
+            heightByDay[$0] = $1
+        }
+        let heightCm = heightOk ? heightByDay.keys.sorted().last.flatMap { heightByDay[$0] } : nil
+        let dob = (try? store.dateOfBirthComponents())?.date
+        let age = dob.flatMap {
+            Calendar.current.dateComponents([.year], from: $0, to: now).year.map { Double($0) }
+        }
+        let sex: String
+        switch (try? store.biologicalSex())?.biologicalSex {
+        case .male:   sex = "male"
+        case .female: sex = "female"
+        default:      sex = "nonbinary"
+        }
+        let profile = UserProfile(weightKg: bodyMassKg, heightCm: heightCm ?? 170.0,
+                                  age: age ?? 30.0, sex: sex)
 
         var candidates: [HKQuantitySample] = []
         var allKeys: [String] = []
