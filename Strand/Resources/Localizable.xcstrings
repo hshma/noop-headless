@@ -89879,6 +89879,7 @@
       }
     },
     "Incl. Helio. Live heart rate where the band exposes it. Help us test." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -98038,6 +98039,7 @@
       }
     },
     "Live heart rate on bands that don't need pairing. Help us test." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -132286,6 +132288,7 @@
       }
     },
     "Polar, Wahoo, Coospo, Garmin HRM, Amazfit Helio broadcast" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -170088,6 +170091,7 @@
       }
     },
     "Take over your ring locally. Beta. This replaces the Oura app." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -180017,6 +180021,7 @@
       }
     },
     "Treadmill, indoor bike, rower or cross-trainer (Bluetooth FTMS)" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -183419,6 +183424,7 @@
       }
     },
     "Uses the watch's Broadcast Heart Rate. We'll show you how." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {

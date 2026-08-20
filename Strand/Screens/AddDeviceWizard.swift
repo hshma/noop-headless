@@ -5,20 +5,16 @@ import OuraProtocol
 
 // MARK: - Add a device — guided, branching wizard
 //
-// Different bands pair COMPLETELY differently, so this wizard asks the device TYPE first, then gives
-// type-specific prep guidance and runs the RIGHT scan/connect for that type:
-//
-//   • WHOOP 4.0 / WHOOP 5.0 (MG)  → BLEManager's present-scan (`scanForWhoops`), targeted at the
-//     chosen WHOOP family via `model.presentWhoopScan(model:)`. Lists nearby straps from
-//     `ble.discoveredWhoops` (a present-only mode that never auto-connects).
-//   • Heart-rate strap (Polar / Wahoo / Coospo / Garmin HRM / Amazfit Helio broadcast) → its OWN
-//     isolated `StandardHRSource` scanning the standard 0x180D HR service. Lists from `discovered`.
+// WHOOP bands pair through BLEManager's present-scan (`scanForWhoops`), targeted at the chosen
+// WHOOP family via `model.presentWhoopScan(model:)`. Lists nearby straps from `ble.discoveredWhoops`
+// (a present-only mode that never auto-connects). This headless fork's wizard offers WHOOP ONLY —
+// the generic HR-strap / FTMS-gym / experimental-brand paths are left in the enum but not exposed,
+// so nothing outside the fork's iOS + WHOOP scope is pair-able from this screen.
 //
 // Registration goes through `model.registerDevice(_:makeActive:)` → DeviceRegistry; the
 // SourceCoordinator reacts to the active-device change and connects. The wizard never touches
-// BLEManager directly — only the AppModel pass-throughs. WHOOP-FIRST: WHOOP is the primary band; the
-// type list shows it first and a footer reiterates it. Renders cleanly with nothing nearby (the type
-// picker, every prep step, and the searching/empty pick state all need no hardware).
+// BLEManager directly — only the AppModel pass-throughs. Renders cleanly with nothing nearby (the
+// type picker, every prep step, and the searching/empty pick state all need no hardware).
 
 struct AddDeviceWizard: View {
     @EnvironmentObject var model: AppModel
@@ -321,35 +317,12 @@ struct AddDeviceWizard: View {
 
     @ViewBuilder private var typeStep: some View {
         VStack(alignment: .leading, spacing: 10) {
-            typeRow(.whoop5mg, icon: "applewatch.side.right",
-                    title: "WHOOP 5.0 / MG",
-                    subtitle: String(localized: "Newer WHOOP band, experimental in NOOP"))
             typeRow(.whoop4, icon: "applewatch.side.right",
                     title: "WHOOP 4.0",
                     subtitle: String(localized: "NOOP's primary, fully-supported band"))
-            typeRow(.hrStrap, icon: "heart.circle",
-                    title: String(localized: "Heart-rate strap"),
-                    subtitle: String(localized: "Polar, Wahoo, Coospo, Garmin HRM, Amazfit Helio broadcast"))
-            typeRow(.gymEquipment, icon: "figure.run.treadmill",
-                    title: String(localized: "Gym equipment"),
-                    subtitle: String(localized: "Treadmill, indoor bike, rower or cross-trainer (Bluetooth FTMS)"))
-
-            // EXPERIMENTAL tier — clearly labelled, opt-in, best-effort. Each is honest about what it can
-            // actually read; none fabricates data.
-            Text("Experimental").strandOverline().padding(.top, 8)
-            experimentalTierNote
-            typeRow(.oura, icon: "circle.circle",
-                    title: String(localized: "Oura ring"),
-                    subtitle: String(localized: "Take over your ring locally. Beta. This replaces the Oura app."))
-            typeRow(.amazfit, icon: "waveform.path.ecg.rectangle",
-                    title: "Amazfit / Zepp",
-                    subtitle: String(localized: "Incl. Helio. Live heart rate where the band exposes it. Help us test."))
-            typeRow(.miBand, icon: "waveform.path.ecg",
-                    title: "Xiaomi Mi Band",
-                    subtitle: String(localized: "Live heart rate on bands that don't need pairing. Help us test."))
-            typeRow(.garmin, icon: "applewatch",
-                    title: String(localized: "Garmin watch"),
-                    subtitle: String(localized: "Uses the watch's Broadcast Heart Rate. We'll show you how."))
+            typeRow(.whoop5mg, icon: "applewatch.side.right",
+                    title: "WHOOP 5.0 / MG",
+                    subtitle: String(localized: "Newer WHOOP band, experimental in NOOP"))
 
             whoopFirstNote
         }
