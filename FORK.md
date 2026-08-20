@@ -54,8 +54,9 @@ unchanged from upstream's hard constraints.
 
 - **Remotes:** `upstream` → `https://github.com/ryanbr/noop` (tracks `upstream/main`).
 - **`main` (local)** = upstream main. Currently at `d4b7cc8a` = **Release 10.1.0**.
-- **`upstream/main`** = `8ddfbe0e` = **Release 10.5.0** (merged into `local` as `b0dd4381`).
-- **`local` (local)** = the fork / development branch. Currently at `b0dd4381`.
+- **`upstream/main`** = `8ddfbe0e` = **Release 10.5.0** (merged into `local` as `e108c3ed`).
+- **`local` (local)** = the fork / development branch. HEAD sits one docs-pin commit above the
+  10.5.0 merge `e108c3ed` (chain below).
 
 History chain:
 
@@ -94,7 +95,8 @@ d4b7cc8a  (upstream/main, main)  Release 10.1.0: add to AltStore source
     75f5721c  Limit the add-device wizard to WHOOP band types
         |
         v
-    b0dd4381  merge upstream/main (10.5.0) into local                      <- HEAD of `local`
+    e108c3ed  merge upstream/main (10.5.0) into local                      <- HEAD of `local` (merge milestone)
+         (one unpinned docs-pin commit sits on top of this merge)
 ```
 
 Because the fork started as an unrelated history snapshot, the first upstream merge had to be forced
@@ -102,12 +104,12 @@ with `--allow-unrelated-histories`. **That is done.** From now on, a new upstrea
 normal `git merge` (see §7) — no special flag needed.
 
 `local` = fork base (`3163dfdc`) + upstream 10.1.0 (`d4b7cc8a`), resolved and committed as
-`ae9ed0df`, the fork feature chain on top to `75f5721c`, then the **10.5.0 merge** (`b0dd4381` ←
+`ae9ed0df`, the fork feature chain on top to `75f5721c`, then the **10.5.0 merge** (`e108c3ed` ←
 `upstream/main` `8ddfbe0e`). The newest fork work (August 2026) is the Apple-only restructure
 (`72b6f41c` — Android tree removed, §3.18), the HealthKit BMR/resting-HR writes (§3.16–3.17), the
 WHOOP-only wizard and the analyze-watermark fix (§3.14–3.15). The merge's ride-along repairs
 (`TodayHistoryWideCache.vo2maxToday`, the `highResQuantityWriteIds` array body, `NOOP.entitlements`,
-this doc) are inside `b0dd4381` — see §3.19. Working tree is clean (ignoring the build-generated
+this doc) are inside `e108c3ed` — see §3.19. Working tree is clean (ignoring the build-generated
 `.xcstrings`/entitlements churn, which is reverted before each commit). `MARKETING_VERSION` is
 **10.5.0** / build **230** (adopted from upstream).
 
@@ -370,7 +372,7 @@ as `id=count:maxTs|…` parts. Archived devices are excluded (their streams are 
 old single-id value differs from the new key, so the first pass after upgrade runs once (rescuing any
 skipped nights) and then persists the union key. Validated on a real WHOOP 4.0.
 
-**10.5.0 supersession (merge `b0dd4381`):** upstream #1392 shipped the same class of fix upstream-side —
+**10.5.0 supersession (merge `e108c3ed`):** upstream #1392 shipped the same class of fix upstream-side —
 `WhoopStore.Reads.hrFingerprint()`'s no-arg form (`Reads.swift:91`) fingerprints EVERY `hrSample` row
 across all device ids (no `deviceId` filter), and `IntelligenceEngine`'s analyze/re-score gates
 (`Strand/Data/IntelligenceEngine.swift:496–522`) now key on it via the same `analyzeWatermarkKey`
@@ -381,7 +383,7 @@ still advances. Keep the upstream version; do not re-introduce the union key.
 
 ### 3.19 Adopted from upstream 10.5.0 — pinned so a later merge doesn't regress them
 Not fork-specific, but each is a confirmed merge outcome worth pinning (all verified present and
-green after the `b0dd4381` merge):
+green after the `e108c3ed` merge):
 - **GRDB migration `v38-apple-step-hour`** (`WhoopStore/Database.swift:861`, store
   `AppleStepHourStore.swift`, `schema_oracle.json` updated) — the ONLY new migration 10.5.0 adds over
   the fork. Keep versioned ordering; never mutate.
@@ -398,7 +400,7 @@ green after the `b0dd4381` merge):
   `ReadinessTrainingLoad`, `SleepHeartRateContrast`, `AnalyzeRecentDayCache`, `RrEmissionStats`,
   `DaytimeBaselines` (daytime-stress fold), the BreathProtocol catalog, respiratory-rate compute bits,
   and the OuraProtocol `EventTags.swift` 4-line change.
-- **Merge repairs ride inside `b0dd4381`** (don't re-fix): `TodayHistoryWideCache.vo2maxToday` —
+- **Merge repairs ride inside `e108c3ed`** (don't re-fix): `TodayHistoryWideCache.vo2maxToday` —
   upstream's 10.5.0 struct lacks the fork's #1391 member (`Strand/Data/PageCacheModels.swift`) — and
   the `highResQuantityWriteIds` array body, re-filled with the HR/energy/distance/temp write ids
   (`StrandiOS/Health/HealthKitBridge.swift:165`).
@@ -687,7 +689,8 @@ Watch for upstream having refactored `nextSmartAlarmDate`, the backup-notificati
 
 ## 9. Working tree state & next workstreams
 
-The working tree is clean at HEAD `b0dd4381` (pinned in §2 — the 10.5.0 merge). Keep each workstream
+The working tree is clean at the 10.5.0 merge `e108c3ed` (pinned in §2; a single unpinned docs-pin
+commit sits on top). Keep each workstream
 as its own revertible commit: BLE work must be validated on a real WHOOP 4.0; analytics work lands with
 a `swift test`; app-target Swift must be compiled locally because default CI does not cover the app
 targets.
