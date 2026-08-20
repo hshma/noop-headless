@@ -54,7 +54,8 @@ unchanged from upstream's hard constraints.
 
 - **Remotes:** `upstream` → `https://github.com/ryanbr/noop` (tracks `upstream/main`).
 - **`main` (local)** = upstream main. Currently at `d4b7cc8a` = **Release 10.1.0**.
-- **`local` (local)** = the fork / development branch. Currently at `ec67f8a8`.
+- **`upstream/main`** = `8ddfbe0e` = **Release 10.5.0** (merged into `local` as `b0dd4381`).
+- **`local` (local)** = the fork / development branch. Currently at `b0dd4381`.
 
 History chain:
 
@@ -67,12 +68,33 @@ d4b7cc8a  (upstream/main, main)  Release 10.1.0: add to AltStore source
     +  d4b7cc8a
     = ae9ed0df  merge upstream/main (10.1.0) into local
         |
-        | (earlier fork commits, not shown)
+        | (phone buzz-alarm saga, added then removed — see §3.9)
         v
+    c5d17617  Remove the phone-driven alarm; native WHOOP 4.0 alarm is the only alarm
+    46ce0a59  Headless background catch-up sync on iOS
+    5f97731f  Fix devices-not-showing + battery-at-connect seed
+    987983c3  Seed battery via the enableLiveNotifications funnel
+    bce7c33a  Move strap battery indicator to the Devices tab
+    42b0db85  Stop per-second Apple Health observer churn on iOS
+    306c0db9  Add Diagnostics share buttons to headless Settings tab
     734a61f3  Publish nightly wrist-temperature mean to Apple Health
     be980611  Defer Apple Health sync while the strap is mid-backfill
     f62ff901  Make body-temperature write authorization actually fire and clear
-    ec67f8a8  Award step-derived active calories into Apple Health's energy gaps   <- HEAD of `local`
+    ec67f8a8  Award step-derived active calories into Apple Health's energy gaps
+    2d70910f  docs: update FORK.md for wrist-temp + step-calorie Health work
+    09ef58d6  Fix Apple Health HR write-back to read the active strap's HR union
+    a3df2043  Scrub Android claims from shipped UI copy
+    72b6f41c  Remove the Android client; finish the Apple-only fork restructure
+    c59c7b2e  Award BMR resting calories into Apple Health's resting-energy gaps
+    ca288cc9  Write resting-energy BMR fills unconditionally
+    9938afac  Feed the BMR profile real height, age, and sex from HealthKit
+    92510ef0  Sync Apple-Watch-style resting HR to Health instead of the nightly floor
+    e6b7a6e2  Add Show firmware to the headless Devices tab's long-press menu
+    e6fabe76  Fingerprint the analyze watermark over the canonical plus live devices
+    75f5721c  Limit the add-device wizard to WHOOP band types
+        |
+        v
+    b0dd4381  merge upstream/main (10.5.0) into local                      <- HEAD of `local`
 ```
 
 Because the fork started as an unrelated history snapshot, the first upstream merge had to be forced
@@ -80,16 +102,22 @@ with `--allow-unrelated-histories`. **That is done.** From now on, a new upstrea
 normal `git merge` (see §7) — no special flag needed.
 
 `local` = fork base (`3163dfdc`) + upstream 10.1.0 (`d4b7cc8a`), resolved and committed as
-`ae9ed0df`, then fork feature commits on top to `ec67f8a8` (the four newest — the Apple Health
-wrist-temp + active-calorie work — are in the chain above). Working tree is clean (ignoring the
-build-generated `.xcstrings`/entitlements churn, which is reverted before each commit).
-`MARKETING_VERSION` is **10.1.0** (adopted from upstream).
+`ae9ed0df`, the fork feature chain on top to `75f5721c`, then the **10.5.0 merge** (`b0dd4381` ←
+`upstream/main` `8ddfbe0e`). The newest fork work (August 2026) is the Apple-only restructure
+(`72b6f41c` — Android tree removed, §3.18), the HealthKit BMR/resting-HR writes (§3.16–3.17), the
+WHOOP-only wizard and the analyze-watermark fix (§3.14–3.15). The merge's ride-along repairs
+(`TodayHistoryWideCache.vo2maxToday`, the `highResQuantityWriteIds` array body, `NOOP.entitlements`,
+this doc) are inside `b0dd4381` — see §3.19. Working tree is clean (ignoring the build-generated
+`.xcstrings`/entitlements churn, which is reverted before each commit). `MARKETING_VERSION` is
+**10.5.0** / build **230** (adopted from upstream).
 
 ---
 
 ## 3. Deliberate divergences from upstream `main`
 
-`git diff main local` lists 65 files. Grouped by concern, the local-only decisions are:
+`git diff main local` is large (~1000 files) because the Android client was removed (§3.18) and the
+fork restructured; the decisions that matter on a merge are the local-only files and edits below.
+Grouped by concern:
 
 ### 3.1 Headless shell removed (not present in `local`)
 - `NOOPWatch/` (whole watch app)
@@ -319,6 +347,101 @@ that awards those days an estimate derived from the day's **own Health step coun
   untouched — the estimate can never double-count or overwrite real HR-derived exercise energy.
 - Write path is iOS-only (Apple API). No store schema/`.noopbak` change.
 
+### 3.14 WHOOP-only add-device wizard (fork — WHOOP-only scope)
+`75f5721c` restricts `Strand/Screens/AddDeviceWizard.swift`'s type step to **WHOOP band types only**
+(WHOOP 4.0 primary, WHOOP 5.0/MG experimental). Removed from the on-screen list: the generic
+heart-rate-strap row (Polar/Wahoo/Coospo/Garmin HRM/Amazfit Helio), FTMS gym equipment, and the whole
+experimental tier (Oura, Amazfit/Zepp, Mi Band, Garmin watch). The backing enum cases and the
+per-type scan/connect code stay in place (unused) — only the picker shrinks, so this is one small
+screen edit. Commit also carries the auto-stale `Localizable.xcstrings` additions for the removed
+rows (revert that churn on build). iOS-exercisable; matching upstream's every-band list would violate
+the fork's WHOOP-focused scope.
+
+### 3.15 Analyze watermark fingerprints the canonical + live devices (fork — iOS)
+`e6fabe76` fixes a **silent analysis-skip regression** in `Strand/Data/IntelligenceEngine.swift`. The
+analyze pass skips re-scoring when nothing changed, gated on a UserDefaults "watermark"
+(`analyzeWatermarkKey`). The key used to fingerprint ONLY the canonical `deviceId` (`my-whoop`). On a
+remove+re-add (or any path that writes live raw under a fresh `whoop-<uuid>` id) the canonical id
+stops changing while the strap's raw keeps landing under the new id, so the frozen watermark made
+every idle tick AND every post-offload `skipIfUnchanged` rescore skip forever — a freshly-synced
+night never got scored (banked days froze at the last forced pass). The key now fingerprints the SAME
+union the day loop can score — the canonical id + every **non-archived** registry device —
+as `id=count:maxTs|…` parts. Archived devices are excluded (their streams are never read). The
+old single-id value differs from the new key, so the first pass after upgrade runs once (rescuing any
+skipped nights) and then persists the union key. Validated on a real WHOOP 4.0.
+
+**10.5.0 supersession (merge `b0dd4381`):** upstream #1392 shipped the same class of fix upstream-side —
+`WhoopStore.Reads.hrFingerprint()`'s no-arg form (`Reads.swift:91`) fingerprints EVERY `hrSample` row
+across all device ids (no `deviceId` filter), and `IntelligenceEngine`'s analyze/re-score gates
+(`Strand/Data/IntelligenceEngine.swift:496–522`) now key on it via the same `analyzeWatermarkKey`
+storage slot. The fork's union watermark was therefore **dropped on the merge**, not carried forward:
+the upstream fingerprint covers the same ground (a re-added strap under a fresh `whoop-<uuid>` still
+lands rows in `hrSample`, and it also sees Oura/Watch ids the fork's union did), so the watermark
+still advances. Keep the upstream version; do not re-introduce the union key.
+
+### 3.19 Adopted from upstream 10.5.0 — pinned so a later merge doesn't regress them
+Not fork-specific, but each is a confirmed merge outcome worth pinning (all verified present and
+green after the `b0dd4381` merge):
+- **GRDB migration `v38-apple-step-hour`** (`WhoopStore/Database.swift:861`, store
+  `AppleStepHourStore.swift`, `schema_oracle.json` updated) — the ONLY new migration 10.5.0 adds over
+  the fork. Keep versioned ordering; never mutate.
+- **Power saving (#477):** `BLEManager.setLowRefreshMode(_:)` + `lowRefreshMode` state
+  (`Strand/BLE/BLEManager.swift:2628` / `:541`) with `baseBackfillInterval(lowRefresh:)` /
+  `lowRefreshBackfillIntervalSeconds = 3600`. Upstream shipped the feature; the merge kept it
+  wholesale except the keep-alive-side bare WHOOP 4.0 battery poll — §3.11 stays fork-owned.
+- **`HealthWritebackBackgroundScheduler`** (`StrandiOS/Health/HealthWritebackBackgroundScheduler.swift`,
+  wired in via `StrandiOSApp.swift` register/`updateSchedule`/cancel): BGTask id
+  `$(PRODUCT_BUNDLE_IDENTIFIER).healthwriteback`; no-op when auth is missing (`updateSchedule` cancels);
+  success = `writeBackAfterNewData()` Bool. Pairs with — and must not be mistaken for — the fork's own
+  `.sync` background catch-up (§3.10).
+- **Analytics/UI additions with their own package tests** (took THEIRS, no fork surgery):
+  `ReadinessTrainingLoad`, `SleepHeartRateContrast`, `AnalyzeRecentDayCache`, `RrEmissionStats`,
+  `DaytimeBaselines` (daytime-stress fold), the BreathProtocol catalog, respiratory-rate compute bits,
+  and the OuraProtocol `EventTags.swift` 4-line change.
+- **Merge repairs ride inside `b0dd4381`** (don't re-fix): `TodayHistoryWideCache.vo2maxToday` —
+  upstream's 10.5.0 struct lacks the fork's #1391 member (`Strand/Data/PageCacheModels.swift`) — and
+  the `highResQuantityWriteIds` array body, re-filled with the HR/energy/distance/temp write ids
+  (`StrandiOS/Health/HealthKitBridge.swift:165`).
+
+### 3.16 Anthropometric BMR rest-energy fill into Apple Health (fork — iOS)
+A watch-free iPhone reports little `basalEnergyBurned`, so the Resting Energy ring stays empty. The
+fork fills each civil day in the write-back window:
+- `Calories.estimateDayRestingKcal(profile:)` (`Packages/StrandAnalytics/…/WorkoutDetector.swift`) —
+  the revised Harris-Benedict BMR for the profile extended to 24 h — is the quantity written to
+  `.basalEnergyBurned` (deliberately NOT `estimateDayCalories`, whose total includes the Keytel active
+  rate and would double-bill exercise under the resting label). Pinned by `DayCaloriesTests`.
+- `HealthKitBridge.writeRestingEnergy` writes one **midnight-anchored** sample per civil day, dedup
+  key `noop:<noopDeviceId>:resting_kcal:<day>`, delete-then-write scoped to NOOP's source. Body mass,
+  height, age and sex come from HealthKit (`9938afac`), profile defaults only as fallback.
+- `ca288cc9` writes the fill **unconditionally**: the overlap-aware foreign-read gate (25 kcal floor +
+  skip/retract) could never see Apple's own opaque in-app resting estimates — those are not HealthKit
+  samples — so it gated nothing real while adding a failed-query path. Health resolves overlapping
+  cumulative samples by source precedence anyway, so a device-measured day is governed by that source.
+Companion to the §3.13 active-energy gap-fill; write path is iOS-only, no schema/`.noopbak` change.
+
+### 3.17 Apple-Watch-style resting HR → Health + Show-firmware menu (fork — iOS)
+- `92510ef0` adds `Packages/StrandAnalytics/…/AppleStyleRestingHR.swift` (fork-side; no Kotlin twin —
+  do not mirror back) and switches the `.restingHeartRate` write in `writeVitals` from NOOP's nightly
+  5-min rolling-mean floor to an **Apple-Watch-style daily resting HR**: the lowest mean over any
+  in-bed 30-minute window backed by `minCoverageFraction` of its wall time in heart-rate data, the
+  spans taken from the sleep stager's detected in-bed windows. The two definitions stay honest and
+  separate — NOOP's `restingHr` floor is what recovery/strain/charge score from; the Apple-style
+  figure is what a watch-free user's Health resting ring expects. Clean-room from Apple's published
+  description (in-bed, stillness-correlated, low sustained average); explicitly hedged as an
+  approximate gap-fill, overridden by real Apple Watch data via Health source precedence.
+- `e6b7a6e2` adds a "Show firmware" action to the headless iOS Devices tab's long-press menu.
+
+### 3.18 Android client removed / Apple-only restructure (fork — done 2026-08-18)
+`72b6f41c` removed the entire Gradle/Kotlin tree: the repo is now the macOS reference app plus the
+NOOPiOS sideload build over shared Swift packages (the structural change behind CLAUDE.md's
+"single-platform contract" — there is no Android twin to keep byte-identical with any more). Related
+restructure-era commits: `a3df2043` scrubbed the last user-facing strings that named Android as a
+supported platform (WHOOP 5/MG deep-data + ECG gates, CSV import/export copy); `09ef58d6` fixed Apple
+Health HR write-back to read the **active strap's** HR union — the bridge had pinned the canonical
+`my-whoop` id captured at init, while the #814 read spine re-points reads at the active strap, so HR
+writes could go stale after a device change. No Kotlin mirrors exist anymore; the parity/byte-twin
+language elsewhere in this doc now refers to contract stability only.
+
 ---
 
 ## 4. Apple Health write-back (outbound) reference
@@ -341,7 +464,8 @@ writing).
 4. **Nightly vitals** — `writeVitals` (`~796`): one instantaneous sample per day (`wake − 30 min`
    where the day has a sleep session; **noon only when the day has no detected wake/sleep**), from
    computed (`-noop`) dailies union imported (`noopDeviceId`) rows (imported override):
-   - `.restingHeartRate` (bpm)
+   - `.restingHeartRate` (bpm) — the **Apple-Watch-style** value (`AppleStyleRestingHR`, §3.17),
+     not NOOP's nightly 5-min floor
    - `.heartRateVariabilitySDNN` — genuine SDNN (`avgSdnn`) when present, RMSSD `avgHrv` fallback
    - `.oxygenSaturation` (0–1)
    - `.respiratoryRate` (breaths/min)
@@ -350,6 +474,11 @@ writing).
    `.activeEnergyBurned` sample per day, but only GAP-FILLED — days whose FOREIGN active energy is
    already ≥ `activeEnergyGapFillFloorKcal` (25) or whose estimate is `< activeEnergyMinWriteKcal`
    (10) are skipped.
+6. **BMR resting energy** — `writeRestingEnergy` (`~1253`, §3.16): one **midnight-anchored**
+   `.basalEnergyBurned` sample per day written **unconditionally** — `Calories.estimateDayRestingKcal`
+   (revised Harris–Benedict BMR × 24 h from the Health-derived profile). Dedup key
+   `noop:<noopDeviceId>:resting_kcal:<day>`, delete-then-write scoped to NOOP's source; Health's own
+   source precedence governs a day a real device measured.
 
 Write sets: `quantityWriteIds` = RHR/HRV/O₂/Resp (`~144`); `highResQuantityWriteIds` = HR stream +
 energy + distances (`~165`); `writeDenied` filters `.appleSleepingWristTemperature` (`~156`).
@@ -503,8 +632,19 @@ Watch for upstream having refactored `nextSmartAlarmDate`, the backup-notificati
       `requestPendingShareTypesIfNeeded()` (auth asks BEFORE the backfill gate), and the
       `writeStepDerivedActiveEnergy` gap-fill — and that upstream didn't re-introduce a stale
       `.sharingDenied`-counting write-permission gate or a bare `queryAuthorizationStatus`-driven button.
+    - **Add-device wizard (§3.14)**: confirm `AddDeviceWizard.typeStep` still exposes WHOOP 4.0 +
+      WHOOP 5.0/MG ONLY. Upstream re-introducing the HR-strap / FTMS-gym / experimental-band rows
+      violates the fork's WHOOP-only scope; the backing enum cases may stay, only the list must shrink.
+    - **Analyze watermark (§3.15)**: confirm `IntelligenceEngine` still fingerprints the canonical id +
+      **all non-archived** registry devices (not `deviceId` alone) as its analyze watermark — a
+      regression to a single-id key re-introduces the silent analysis-skip.
+    - **HealthKit resting-energy + resting-HR (§3.16–3.17)**: confirm `writeRestingEnergy` still
+      writes the unconditional BMR fill with `noop:<noopDeviceId>:resting_kcal:<day>` keys, and that
+      `writeVitals` still writes the `AppleStyleRestingHR` figure (not the nightly floor) to
+      `.restingHeartRate`. Upstream has no equivalent; a merge must not re-gate the fill behind the
+      removed foreign-read floor or swap the resting-HR source back.
    - **Stripped surfaces**: if upstream adds new widget/watch/LiveActivity/shared files, `git rm` them
-     the same way as §3.1.
+      the same way as §3.1.
 
 5. **Regenerate + verify**
    ```bash
@@ -516,10 +656,12 @@ Watch for upstream having refactored `nextSmartAlarmDate`, the backup-notificati
    `git log -1 --stat` (parents = `local` + the upstream commit). Do **not** push unless asked.
 
 ### Gotchas to keep in mind
-- **`xcodegen generate` drops empty-array entitlements** properties from generated files even when
-  declared (e.g. `com.apple.developer.healthkit.access: []` at `project.yml:318` is dropped from
-  `StrandiOS/Resources/NOOP.entitlements`). The committed `NOOP.entitlements` keeps the empty array;
-  after a regenerate, if the diff is unwanted, restore with `git checkout -- StrandiOS/Resources/NOOP.entitlements`.
+- **`xcodegen generate` drops extra entitlements** from generated files: declared-empty-array
+  properties (e.g. `com.apple.developer.healthkit.access: []` at `project.yml:318`) AND flags the
+  committed file carries but `project.yml` doesn't declare (`com.apple.developer.healthkit.background-delivery` —
+  kept in `NOOP.entitlements` for HealthKit background delivery; `project.yml` only declares
+  `healthkit: true` + `healthkit.access` at `:323–324`). After a regenerate, restore with
+  `git checkout -- StrandiOS/Resources/NOOP.entitlements` if the diff is unwanted.
 - **Xcode auto-reformats `.xcstrings`** on build; revert that churn before committing (it needlessly
   bloats the diff).
 - Version bump: `MARKETING_VERSION` in `project.yml`. Parts are counters, not decimals
@@ -532,7 +674,8 @@ Watch for upstream having refactored `nextSmartAlarmDate`, the backup-notificati
 ## 8. Tooling quirks & gotchas (accumulated)
 
 - `git checkout --theirs/--ours` updates the worktree but leaves index merge stages until a `git add -A`.
-- `xcodegen generate` drops empty-array entitlements properties (`com.apple.developer.healthkit.access`) —
+- `xcodegen generate` drops entitlements `project.yml` can't express: empty-array properties
+  (`com.apple.developer.healthkit.access`) and undeclared flags (`com.apple.developer.healthkit.background-delivery`) —
   restore `NOOP.entitlements` with `git checkout --` if the generated diff is unwanted.
 - Xcode auto-reformats `Localizable.xcstrings` on every build — revert that churn to keep diffs clean.
 - `#if os(macOS)` inside a Swift **argument list** does not compile ("Expected expression in list of
@@ -544,7 +687,20 @@ Watch for upstream having refactored `nextSmartAlarmDate`, the backup-notificati
 
 ## 9. Working tree state & next workstreams
 
-The working tree is clean apart from an untracked `.noopbak` export (never committed). Branch HEAD is
-pinned in §2. Keep each workstream as its own revertible commit: BLE work must be validated on a real
-WHOOP 4.0; analytics work lands with a `swift test`; app-target Swift must be compiled locally because
-default CI does not cover the app targets.
+The working tree is clean at HEAD `b0dd4381` (pinned in §2 — the 10.5.0 merge). Keep each workstream
+as its own revertible commit: BLE work must be validated on a real WHOOP 4.0; analytics work lands with
+a `swift test`; app-target Swift must be compiled locally because default CI does not cover the app
+targets.
+
+Known-open items as of 2026-08-20:
+
+- **WHOOP respiratory rate is intermittent for whole-second R-R nights.** WHOOP 4.0 refreshes its
+  interval estimate ~2x per wall-clock second with whole-second stamps, so ~half of consecutive pairs
+  are intra-second and `HRVAnalyzer.beatAccurateFraction` measures **~0.49–0.52** — sitting exactly
+  on the shipped `beatAccuracyMinFraction = 0.5`, so a night either displays its RSA-derived
+  respiratory rate or silently skips it depending on which side of the boundary it lands. Where true,
+  the stored R-R values still carry genuine RSA (the ungated estimator reads ~15.0 bpm consistently
+  across a night whose values run ~1300 ms). Candidate fix: lower the shared floor to ~0.40 — banked
+  Oura stays at 2.6–6.6%, well below — while keeping `respPlausibleRangeBpm` (8–25) as the final
+  clamp. Deprioritized by an explicit reset of the investigation; redo only on a new ask.
+- **ASK/browser state machine** — user confirmed not viable at this time; deliberately not in the tree.

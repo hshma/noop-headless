@@ -55,6 +55,7 @@ struct TodayHistoryWideCache {
     let xiaomiSleeps: Int
     let stressToday: Double?
     let fitnessAgeToday: Double?
+    let vo2maxToday: Double?
     let vitalityToday: Double?
     // Hydration total/goal intentionally absent (#989): mutations don't bump refreshSeq, so a cached
     // value could restore stale. TodayView re-reads hydration live on restore instead.

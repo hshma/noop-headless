@@ -68,6 +68,19 @@ struct StrandiOSApp: App {
             )
         }
         BackgroundSync.activateIfEnabled()
+        // Register a separate, always-on-while-authorized refresh task for Apple Health write-back.
+        // The operation is write-only and bounded to the bridge's recent window; fresh BLE offloads still
+        // use the immediate hook below. BGTaskScheduler chooses the actual wake time.
+        HealthWritebackBackgroundScheduler.register { [weak bridge] in
+            guard let bridge else { return false }
+            let succeeded = await bridge.writeBackAfterNewData()
+            // A person can revoke every write type in Settings while NOOP is closed. Stop requesting
+            // wakes once the cold-launched bridge can no longer resume a prior share grant.
+            if bridge.auth != .authorized {
+                HealthWritebackBackgroundScheduler.cancel()
+            }
+            return succeeded
+        }
     }
 
     var body: some Scene {
@@ -82,6 +95,11 @@ struct StrandiOSApp: App {
                 .environmentObject(health)
                 .preferredColorScheme(AppearanceMode.resolve(appearanceRaw).colorScheme)
                 .environment(\.locale, AppLanguage.activeLocale)
+                // Apple Health is explicitly opt-in. Once any write type is authorized, keep one
+                // best-effort BGAppRefresh request armed; revoking all write access cancels it.
+                .onChange(of: health.auth) { _, auth in
+                    HealthWritebackBackgroundScheduler.updateSchedule(isAuthorized: auth == .authorized)
+                }
                 // #581: the `noop://import-health` deep link the iOS Shortcut opens after building the
                 // HealthKit-free payload. Filter on the host so other future schemes don't trip the
                 // importer; macOS never registers the scheme so this stays iOS-only.
@@ -129,6 +147,8 @@ struct StrandiOSApp: App {
                     // offload) — otherwise a returning user who was never asked to share body
                     // temperature may never see a sheet at all. Throttled inside the bridge.
                     await health.requestPendingShareTypesIfNeeded()
+                    HealthWritebackBackgroundScheduler.updateSchedule(
+                        isAuthorized: health.auth == .authorized)
                     await HealthSyncRefreshCoordinator.run(
                         sync: { await health.sync() },
                         refresh: {
@@ -137,6 +157,10 @@ struct StrandiOSApp: App {
                         }
                     )
                 }
+            } else if phase == .background {
+                // Re-submit on every transition because iOS may discard an old best-effort request.
+                HealthWritebackBackgroundScheduler.updateSchedule(
+                    isAuthorized: health.auth == .authorized)
             }
         }
     }
