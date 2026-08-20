@@ -460,8 +460,26 @@ final class IntelligenceEngine: ObservableObject {
         // workout delete) is untouched and no computed history is dropped. Every real update path (sync
         // backfill, import, sleep/workout edit, baseline recalibrate, timestamp heal) calls with the default
         // `force: true` and always rescores, so a skipped tick can never hide new data.
-        let wmKey: String = (try? await store.hrFingerprint(deviceId: deviceId, from: 0, to: 9_999_999_999))
-            .map { "\($0.count):\($0.maxTs)" } ?? ""
+        // Union watermark (#814 union-model follow-up): a remove+re-add writes the strap's live
+        // raw under a FRESH "whoop-<uuid>" id while this engine's canonical `deviceId` ("my-whoop") stops
+        // changing. A fingerprint over `deviceId` ALONE then froze, so every idle tick AND every
+        // post-offload (`skipIfUnchanged`) rescore skipped forever and a freshly-synced night never got
+        // scored — silent data loss (banked days froze at the last forced pass; nightly raw sat ignored).
+        // Fingerprint the SAME union the day loop can score: the canonical id + every non-archived registry
+        // device (each day's owner resolves among those; the loop reads only the owner's HR). An archived
+        // device's stream is never read, so it is excluded — its frozen fingerprint would only blur the key.
+        // The old-format single-id value stored by an older build differs from this key, so the first pass
+        // after upgrade runs once (rescuing any skipped nights) and then persists the union key.
+        let fpRegistry = DeviceRegistryStore(dbQueue: store.registryWriter)
+        let fpIds = [deviceId] + (((try? fpRegistry.all()) ?? [])
+            .filter { $0.status != .archived }.map(\.id))
+        var wmParts: [String] = []
+        wmParts.reserveCapacity(fpIds.count)
+        for id in fpIds {
+            let fp = (try? await store.hrFingerprint(deviceId: id, from: 0, to: 9_999_999_999))
+            wmParts.append("\(id)=\(fp?.count ?? -1):\(fp?.maxTs ?? -1)")
+        }
+        let wmKey: String = wmParts.joined(separator: "|")
         if !force, !wmKey.isEmpty,
            UserDefaults.standard.string(forKey: Self.analyzeWatermarkKey) == wmKey {
             return
