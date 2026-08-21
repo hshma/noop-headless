@@ -142294,6 +142294,9 @@
         }
       }
     },
+    "Re-derives stages, HRV, resting HR, respiratory rate and skin temperature for any night you corrected, using the same engines as nightly analysis." : {
+
+    },
     "Re-label as" : {
       "localizations" : {
         "de" : {
@@ -145080,6 +145083,12 @@
           }
         }
       }
+    },
+    "Recompute metrics" : {
+
+    },
+    "Recomputing…" : {
+
     },
     "Reconnect help: %@" : {
       "localizations" : {

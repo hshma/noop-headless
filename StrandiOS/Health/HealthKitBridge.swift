@@ -729,6 +729,27 @@ final class HealthKitBridge: ObservableObject {
     /// arrives while another pass owns the bridge is coalesced into one final reconciliation rather than
     /// being dropped until the next app open.
     @discardableResult
+    func forceWriteBackAfterNewData() async -> Bool {
+        refreshAuthIfPreviouslyGranted()
+        guard auth == .authorized else { return true }
+        guard !syncing else {
+            writeBackPending = true
+            return true
+        }
+        syncing = true
+        defer { finishHealthPass() }
+        guard let store = await repo.storeHandle() else { return false }
+        do {
+            try await writeBack(whoopStore: store, force: true)
+            lastError = nil
+            return true
+        } catch {
+            lastError = String(localized: "Apple Health sync failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    @discardableResult
     func writeBackAfterNewData() async -> Bool {
         // A backfill routinely completes in a process that was never foregrounded (a background offload,
         // or a BLE relaunch) - the case this exists for. `auth` is still `.unknown` there, because the
@@ -823,14 +844,15 @@ final class HealthKitBridge: ObservableObject {
     /// (no metadata, no delete) flooded Health with duplicates on every `sync()`.
     ///
     /// Throws on save failure so the caller can decide whether to advance `lastSync`.
-    private func writeBack(whoopStore: WhoopStore, days: Int = 14) async throws {
+    private func writeBack(whoopStore: WhoopStore, days: Int = 14, force: Bool = false) async throws {
         guard auth == .authorized else { return }
         // Foreground throttle — the single choke point for every HealthKit write. While the app is
         // visible, skip a write if one completed <30 s ago: the app-open / observer / scenePhase paths
         // can otherwise each fire a full delete-then-write in quick succession, every few seconds.
         // Background writes are untouched. `lastWriteBackAt` advances only on a completed flush, so a
         // nil store / failed write never locks out a retry.
-        if UIApplication.shared.applicationState == .active,
+        if !force,
+           UIApplication.shared.applicationState == .active,
            let last = lastWriteBackAt,
            Date().timeIntervalSince(last) < Self.writeBackMinIntervalSeconds {
             return

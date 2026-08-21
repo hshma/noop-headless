@@ -6,9 +6,12 @@ import WhoopStore
 struct SleepHistorySettingsView: View {
     @EnvironmentObject var repo: Repository
     @EnvironmentObject var intelligence: IntelligenceEngine
+    @EnvironmentObject var model: AppModel
     @State private var sessions: [CachedSleepSession] = []
     @State private var editTarget: EditTarget?
     @State private var deleteTarget: CachedSleepSession?
+    @State private var recomputing = false
+    @State private var recomputeFeedback: String?
 
     struct EditTarget: Identifiable {
         let id = UUID()
@@ -36,6 +39,46 @@ struct SleepHistorySettingsView: View {
                     }
                 } else {
                     VStack(spacing: NoopMetrics.gap) {
+                        NoopCard(padding: NoopMetrics.cardPadding, tint: StrandPalette.accent) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Recompute metrics for edited nights")
+                                    .font(StrandFont.subhead.weight(.semibold))
+                                    .foregroundStyle(StrandPalette.textPrimary)
+                                Text("Re-derives stages, HRV, resting HR, respiratory rate and skin temperature for any night you corrected, using the same engines as the nightly analysis. Results sync to HealthKit on the next Health sync.")
+                                    .font(StrandFont.caption)
+                                    .foregroundStyle(StrandPalette.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Button {
+                                    recomputing = true
+                                    recomputeFeedback = nil
+                                    Task {
+                                        await intelligence.recomputeMetricsForEditedNights()
+                                        #if os(iOS)
+                                        await model.healthForceWriteBack?()
+                                        #endif
+                                        recomputing = false
+                                        recomputeFeedback = "Metrics recomputed and pushed to Health."
+                                        sessions = await repo.allSleepSessions()
+                                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                                        recomputeFeedback = nil
+                                    }
+                                } label: {
+                                    if recomputing {
+                                        HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Recomputing…") }
+                                    } else {
+                                        Label("Recompute metrics", systemImage: "arrow.triangle.2.circlepath")
+                                    }
+                                }
+                                .buttonStyle(.noopPrimary)
+                                .disabled(recomputing)
+                                if let recomputeFeedback {
+                                    Text(recomputeFeedback)
+                                        .font(StrandFont.caption)
+                                        .foregroundStyle(StrandPalette.statusPositive)
+                                        .transition(.opacity)
+                                }
+                            }
+                        }
                         ForEach(sortedSessions, id: \.startTs) { session in
                             sleepRow(session)
                         }

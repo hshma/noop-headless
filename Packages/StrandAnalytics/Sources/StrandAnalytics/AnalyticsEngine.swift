@@ -1091,7 +1091,7 @@ public enum AnalyticsEngine {
     /// shared `skinTempCelsius(raw:family:)` (WhoopProtocol) picks the right scale; `family` defaults
     /// to `.whoop5` so every existing 5/MG + pure-function caller is byte-identical. All values
     /// APPROXIMATE.
-    static func wornNightlySkinTempC(_ sessions: [SleepSession],
+    public static func wornNightlySkinTempC(_ sessions: [SleepSession],
                                      hr: [HRSample],
                                      skinTemp: [SkinTempSample],
                                      family: DeviceFamily = .whoop5,

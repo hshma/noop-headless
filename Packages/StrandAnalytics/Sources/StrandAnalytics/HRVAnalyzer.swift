@@ -829,7 +829,7 @@ public enum HRVAnalyzer {
     // MARK: - Helpers
 
     /// Median of a non-empty array. (Caller guarantees non-empty.)
-    static func median(_ values: [Double]) -> Double {
+    public static func median(_ values: [Double]) -> Double {
         let s = values.sorted()
         let n = s.count
         if n == 0 { return 0 }

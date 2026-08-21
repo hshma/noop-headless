@@ -2407,6 +2407,121 @@ final class IntelligenceEngine: ObservableObject {
         return (Baselines.deviation(v, state: b).delta * 100.0).rounded() / 100.0
     }
 
+    private func recomputeVitalsForEditedDay(day: String, editedRows: [CachedSleepSession], detected: [CachedSleepSession], baseDaily: DailyMetric, nightlySkin: Double?, store: WhoopStore, owner: String, deepHrvWindow: Bool) async -> (daily: DailyMetric, nightlySkin: Double?)? {
+        guard !editedRows.isEmpty else { return nil }
+        var allEditedByStart: [Int: CachedSleepSession] = [:]
+        for r in editedRows { allEditedByStart[r.startTs] = r }
+        let detectedStarts = Set(detected.map { $0.startTs })
+        var combinedRows: [CachedSleepSession] = []
+        for d in detected {
+            if let edit = allEditedByStart[d.startTs] {
+                combinedRows.append(edit)
+            } else {
+                combinedRows.append(d)
+            }
+        }
+        for (start, edit) in allEditedByStart where !detectedStarts.contains(start) {
+            combinedRows.append(edit)
+        }
+        guard !combinedRows.isEmpty else { return nil }
+        let lo = (combinedRows.map { $0.effectiveStartTs }.min() ?? 0) - 3600
+        let hi = (combinedRows.map { $0.endTs }.max() ?? 0) + 3600
+        let hr = (try? await store.hrSamples(deviceId: owner, from: lo, to: hi, limit: 200_000)) ?? []
+        let rr = (try? await store.rrIntervals(deviceId: owner, from: lo, to: hi, limit: 200_000)) ?? []
+        let skinSamples = (try? await store.skinTempSamples(deviceId: owner, from: lo, to: hi, limit: 200_000)) ?? []
+        if hr.isEmpty && rr.isEmpty && skinSamples.isEmpty { return nil }
+        var sessions: [SleepSession] = []
+        for row in combinedRows {
+            let stages: [StageSegment]
+            if let json = row.stagesJSON, let data = json.data(using: .utf8),
+               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                stages = arr.compactMap { d -> StageSegment? in
+                    guard let s = (d["start"] as? NSNumber)?.intValue,
+                          let e = (d["end"] as? NSNumber)?.intValue,
+                          let st = d["stage"] as? String else { return nil }
+                    return StageSegment(start: s, end: e, stage: st)
+                }
+            } else {
+                stages = []
+            }
+            let efficiency = row.efficiency ?? 0.85
+            sessions.append(SleepSession(start: row.effectiveStartTs, end: row.endTs, efficiency: efficiency, stages: stages, restingHR: nil, avgHRV: nil))
+        }
+        let restingHR: Int? = {
+            let vals = sessions.compactMap { s -> Int? in SleepStager.sessionRestingHR(start: s.start, end: s.end, hr: hr) }
+            return vals.min()
+        }()
+        let avgHrv: Double? = {
+            if deepHrvWindow {
+                let rrSorted = rr.sortedByTsStable()
+                let deepVals: [Double] = sessions.flatMap { s in
+                    SleepStager.sessionHrvWindows(start: s.start, end: s.end, rr: rrSorted, stages: s.stages)
+                        .filter { $0.stage == "deep" }.compactMap { $0.rmssd }
+                }
+                return deepVals.isEmpty ? nil : deepVals.reduce(0, +) / Double(deepVals.count)
+            } else {
+                let vals = sessions.compactMap { s -> (Double, Double)? in
+                    guard let v = SleepStager.sessionAvgHRV(start: s.start, end: s.end, rr: rr) else { return nil }
+                    return (v, Double(s.end - s.start))
+                }
+                guard !vals.isEmpty else { return nil }
+                let total = vals.reduce(0.0) { $0 + $1.0 * $1.1 }
+                let weight = vals.reduce(0.0) { $0 + $1.1 }
+                return weight > 0 ? total / weight : nil
+            }
+        }()
+        let avgSdnn: Double? = {
+            let inBed = rr.filter { r in sessions.contains { $0.start <= r.ts && r.ts < $0.end } }
+            return inBed.isEmpty ? nil : HRVAnalyzer.sdnnIndex(inBed, segmentSec: 300)
+        }()
+        let respRate: Double? = {
+            let perSession = sessions.map { SleepStager.respRateFromRR(rr, start: $0.start, end: $0.end) }.filter { $0.isFinite }
+            return perSession.isEmpty ? nil : HRVAnalyzer.median(perSession)
+        }()
+        let devices = (try? DeviceRegistryStore(dbQueue: store.registryWriter).all()) ?? []
+        let dev = devices.first(where: { $0.id == owner })
+        let family = DeviceFamily.forRegistryDevice(model: dev?.model, brand: dev?.brand) ?? .whoop5
+        var anchor: Double? = nil
+        if family == .whoop4 {
+            let windowSamples = (try? await store.skinTempSamples(deviceId: owner, from: lo - 7*86400, to: hi, limit: 200_000)) ?? []
+            anchor = Whoop4SkinTemp.deviceAnchorRaw(windowSamples.map { $0.raw })
+        }
+        let nightlySkinRecomputed: Double? = AnalyticsEngine.wornNightlySkinTempC(sessions, hr: hr, skinTemp: skinSamples, family: family, anchorRaw: anchor)
+        let newDaily = baseDaily.withVitals(restingHr: restingHR ?? baseDaily.restingHr,
+                                            avgHrv: avgHrv ?? baseDaily.avgHrv,
+                                            avgSdnn: avgSdnn ?? baseDaily.avgSdnn,
+                                            respRateBpm: respRate ?? baseDaily.respRateBpm)
+        return (newDaily, nightlySkinRecomputed ?? nightlySkin)
+    }
+
+    func recomputeMetricsForEditedNights() async {
+        guard let store = await repo.storeHandle() else { return }
+        let computedId = deviceId + "-noop"
+        let editedRows = (try? await store.sleepSessions(deviceId: computedId, from: 0, to: Int(Date().timeIntervalSince1970), limit: 4000))?.filter { $0.userEdited } ?? []
+        guard !editedRows.isEmpty else { return }
+        var byDay: [String: [CachedSleepSession]] = [:]
+        for row in editedRows {
+            let day = AnalyticsEngine.dayString(row.endTs, offsetSec: TimeZone.current.secondsFromGMT())
+            byDay[day, default: []].append(row)
+        }
+        let deepWindow = UserDefaults.standard.string(forKey: UnitPrefs.hrvWindowKey) == HrvWindow.deep.rawValue
+        for (day, rows) in byDay {
+            guard let baseDaily = (try? await store.dailyMetrics(deviceId: computedId, from: day, to: day))?.first else { continue }
+            let detected = (try? await store.sleepSessions(deviceId: computedId, from: 0, to: Int(Date().timeIntervalSince1970), limit: 4000))?.filter {
+                AnalyticsEngine.dayString($0.endTs, offsetSec: TimeZone.current.secondsFromGMT()) == day && !$0.userEdited
+            } ?? []
+            let owner = (try? DeviceRegistryStore(dbQueue: store.registryWriter).activeDeviceId()) ?? deviceId
+            let nightlySkin: Double? = (try? await store.metricSeries(deviceId: computedId, key: "skin_temp_mean", from: day, to: day))?.first?.value
+            if let recomputed = await recomputeVitalsForEditedDay(day: day, editedRows: rows, detected: detected, baseDaily: baseDaily, nightlySkin: nightlySkin, store: store, owner: owner, deepHrvWindow: deepWindow) {
+                _ = try? await store.upsertDailyMetrics([recomputed.daily], deviceId: computedId)
+                if let skin = recomputed.nightlySkin {
+                    _ = try? await store.upsertMetricSeries([MetricPoint(day: day, key: "skin_temp_mean", value: skin)], deviceId: computedId)
+                }
+            }
+        }
+        await repo.refresh()
+    }
+
     /// The user's habitual midsleep (local time-of-day seconds), or nil under `habitualMinDays` of
     /// history (cold-start). Reads the stored sleep sessions (imported + computed) over the window, makes
     /// one `HistoryBlock` per session , start/end are the EFFECTIVE (edited) bounds so a corrected bedtime
@@ -2537,6 +2652,15 @@ private extension DailyMetric {
                     strain: strain, exerciseCount: exerciseCount, spo2Pct: spo2Pct,
                     skinTempDevC: skinTempDevC, respRateBpm: respRateBpm, steps: steps,
                     activeKcalEst: activeKcalEst, spo2Red: spo2Red, spo2Ir: spo2Ir, avgSdnn: avgSdnn)
+    }
+
+    func withVitals(restingHr rhr: Int?, avgHrv hrv: Double?, avgSdnn sdnn: Double?, respRateBpm resp: Double?) -> DailyMetric {
+        DailyMetric(day: day, totalSleepMin: totalSleepMin, efficiency: efficiency, deepMin: deepMin,
+                    remMin: remMin, lightMin: lightMin, disturbances: disturbances, restingHr: rhr,
+                    avgHrv: hrv, recovery: recovery, strain: strain, exerciseCount: exerciseCount,
+                    spo2Pct: spo2Pct, skinTempDevC: skinTempDevC, respRateBpm: resp,
+                    steps: steps, activeKcalEst: activeKcalEst,
+                    spo2Red: spo2Red, spo2Ir: spo2Ir, avgSdnn: sdnn)
     }
 }
 

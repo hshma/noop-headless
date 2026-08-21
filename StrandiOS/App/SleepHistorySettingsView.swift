@@ -7,8 +7,11 @@ import WhoopStore
 struct SleepHistorySettingsView: View {
     @EnvironmentObject var repo: Repository
     @EnvironmentObject var intelligence: IntelligenceEngine
+    @EnvironmentObject var model: AppModel
     @State private var sessions: [CachedSleepSession] = []
     @State private var editTarget: EditTarget?
+    @State private var recomputing = false
+    @State private var recomputeFeedback: String?
 
     struct EditTarget: Identifiable {
         let id = UUID()
@@ -28,6 +31,33 @@ struct SleepHistorySettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             } else {
+                Section {
+                    Button {
+                        recomputing = true
+                        recomputeFeedback = nil
+                        Task {
+                            await intelligence.recomputeMetricsForEditedNights()
+                            await model.healthForceWriteBack?()
+                            recomputing = false
+                            recomputeFeedback = "Metrics recomputed and pushed to Health."
+                            sessions = await repo.allSleepSessions()
+                            try? await Task.sleep(nanoseconds: 3_000_000_000)
+                            recomputeFeedback = nil
+                        }
+                    } label: {
+                        if recomputing {
+                            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Recomputing…") }
+                        } else {
+                            Label("Recompute metrics", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
+                    .disabled(recomputing)
+                    if let recomputeFeedback {
+                        Text(recomputeFeedback).font(.caption).foregroundStyle(.green)
+                    }
+                    Text("Re-derives stages, HRV, resting HR, respiratory rate and skin temperature for any night you corrected, using the same engines as nightly analysis.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
                 Section {
                     ForEach(sortedSessions, id: \.startTs) { session in
                         sleepRow(session)
