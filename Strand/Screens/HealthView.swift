@@ -179,6 +179,13 @@ private struct SyncStatusSection: View {
             SyncingHistoryNote(chunks: live.syncChunksThisSession)
         } else if !live.connected {
             StatePill("No strap connected", tone: .neutral, showsDot: false)
+        } else if let ts = live.lastSyncedDataTs {
+            HStack(spacing: 8) {
+                StatePill("Data synced", tone: .positive)
+                Text(relativeAgo(TimeInterval(ts)))
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textSecondary)
+            }
         } else if let last = live.lastSyncedAt {
             HStack(spacing: 8) {
                 StatePill("History synced", tone: .positive)

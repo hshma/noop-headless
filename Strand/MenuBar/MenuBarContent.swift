@@ -273,6 +273,10 @@ public struct MenuBarContent: View {
                     .font(StrandFont.footnote)
                     .foregroundStyle(StrandPalette.statusWarning)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if let ts = live.lastSyncedDataTs {
+                Text("Data synced up to \(relativeAgo(TimeInterval(ts)))")
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textTertiary)
             } else if let at = live.lastSyncedAt {
                 Text("History synced \(relativeAgo(at))")
                     .font(StrandFont.footnote)

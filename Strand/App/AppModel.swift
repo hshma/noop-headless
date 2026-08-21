@@ -360,6 +360,8 @@ final class AppModel: ObservableObject {
             }
             .store(in: &hrCancellables)
 
+        Task { [weak self] in await self?.refreshSyncedDataFrontier() }
+
         moments = (UserDefaults.standard.array(forKey: "moments") as? [Double] ?? [])
             .map { Date(timeIntervalSince1970: $0) }
         sleepMarks = (UserDefaults.standard.array(forKey: "sleepMarks") as? [Double] ?? [])
@@ -575,8 +577,15 @@ final class AppModel: ObservableObject {
     var healthWriteBack: (() async -> Void)?
     #endif
 
+    func refreshSyncedDataFrontier() async {
+        if let ts = await repo.latestSyncedHRTimestamp() {
+            await MainActor.run { self.live.lastSyncedDataTs = ts }
+        }
+    }
+
     private func refreshAfterCompletedBackfill() async {
         live.append(log: "Backfill: refreshing dashboard cache from completed sync")
+        await refreshSyncedDataFrontier()
         await repo.refresh(days: 120)
         // Score the freshly-offloaded raw data RIGHT NOW rather than waiting for the next 15-minute
         // analyzeRecent tick , otherwise a just-synced night's Charge / Effort / Rest can take up to

@@ -55,8 +55,8 @@ unchanged from upstream's hard constraints.
 - **Remotes:** `upstream` → `https://github.com/ryanbr/noop` (tracks `upstream/main`).
 - **`main` (local)** = upstream main. Currently at `d4b7cc8a` = **Release 10.1.0**.
 - **`upstream/main`** = `8ddfbe0e` = **Release 10.5.0** (merged into `local` as `e108c3ed`).
-- **`local` (local)** = the fork / development branch. HEAD sits one docs-pin commit above the
-  10.5.0 merge `e108c3ed` (chain below).
+- **`local` (local)** = the fork / development branch. HEAD sits a few commits above the
+  10.5.0 merge `e108c3ed` (chain below) — adds bundle-id fix, health-defer revert, sleep-history menu + frontier.
 
 History chain:
 
@@ -95,8 +95,11 @@ d4b7cc8a  (upstream/main, main)  Release 10.1.0: add to AltStore source
     75f5721c  Limit the add-device wizard to WHOOP band types
         |
         v
-    e108c3ed  merge upstream/main (10.5.0) into local                      <- HEAD of `local` (merge milestone)
+    e108c3ed  merge upstream/main (10.5.0) into local                      <- merge milestone
          (one unpinned docs-pin commit sits on top of this merge)
+    a33b2b7d  Change bundle identifier to match current contributor
+    a505e51f  Revert health sync defer during strap syncing which was mistakenly believed to distrupt strap sync
+    [new]     Sleep history editor in Settings + data frontier “Data synced up to”  <- HEAD of `local`
 ```
 
 Because the fork started as an unrelated history snapshot, the first upstream merge had to be forced
@@ -109,9 +112,10 @@ normal `git merge` (see §7) — no special flag needed.
 (`72b6f41c` — Android tree removed, §3.18), the HealthKit BMR/resting-HR writes (§3.16–3.17), the
 WHOOP-only wizard and the analyze-watermark fix (§3.14–3.15). The merge's ride-along repairs
 (`TodayHistoryWideCache.vo2maxToday`, the `highResQuantityWriteIds` array body, `NOOP.entitlements`,
-this doc) are inside `e108c3ed` — see §3.19. Working tree is clean (ignoring the build-generated
-`.xcstrings`/entitlements churn, which is reverted before each commit). `MARKETING_VERSION` is
-**10.5.0** / build **230** (adopted from upstream).
+this doc) are inside `e108c3ed` — see §3.19. Two small follow-ups sit on top: bundle-id contributor fix
+and revert of the mistaken health-defer, then **sleep-history menu (§3.20) + frontier (§3.21)**.
+Working tree is clean after those (ignoring the build-generated `.xcstrings`/entitlements churn, which is
+reverted before each commit). `MARKETING_VERSION` is **10.5.0** / build **230** (adopted from upstream).
 
 ---
 
@@ -444,6 +448,19 @@ Health HR write-back to read the **active strap's** HR union — the bridge had 
 writes could go stale after a device change. No Kotlin mirrors exist anymore; the parity/byte-twin
 language elsewhere in this doc now refers to contract stability only.
 
+### 3.20 Sleep history editor in Settings (fork)
+Re-uses the existing durable `SleepTimeEditor` (`SleepView` hero pencil, `Repository.editSleepTimes` → `applySleepEdit` → `SleepWindowReclip`/`restageFromRaw`, `IntelligenceEngine.analyzeRecent`, `SleepEditGuard.clampedEditWindow`/`autoCorrectedBed`/`isDisjoint`) but makes it discoverable for **every** recorded night, not just last night:
+- `Strand/Screens/SleepHistorySettingsView.swift` (macOS, `ScreenScaffold`/`NoopCard`) and `StrandiOS/App/SleepHistorySettingsView.swift` (iOS, `List` — `Strand/Screens` is excluded from `NOOPiOS`, so a shared file would miss `ScreenScaffold`) — lists `repo.allSleepSessions()` newest-first, row = `effectiveStartTs–endTs` + `Edited/Detected`, **Edit** re-opens the same sheet that stages from raw and survives the next sync (`userEdited` flag + overlap guard).
+- `SettingsView.sleepHistoryCard` (macOS) + `HeadlessTabViews.SettingsTab` “Sleep history” `Section` (iOS) — `NavigationLink` with `repo`/`intelligence` env.
+- No new store/schema, no health write on this path (the durable edit + re-score is the contract; Health is a separate concern). Kept after the vital re-score revert — the menu stays, the re-score stays upstream’s.
+
+### 3.21 Data frontier “Data synced up to” (fork — fixes `lastSyncedAt` never moving)
+`lastSyncedAt` is wall time of the last `HISTORY_COMPLETE`; a 4.0 that hands over 17 k rows then times out (`reason == "timeout"` with `rows>0`, `#1466` — now “idle-timeout after rows=…” not “stalled”) never stamps it, so the Today/Live/MenuBar chips stayed stale through partial syncs. New frontier:
+- `WhoopStore.Reads.latestHRSampleTs(deviceId:beforeTs:)` + `Collector.latestHRSampleTs(beforeTs:)` — `MAX(ts) WHERE ts < before` over `hrSample`+`ppgHrSample` (keeps `MIN/MAX` index optimization) to exclude live `0x2A37` HR.
+- `Repository.latestSyncedHRTimestamp(excluding 90s)` — union over `importedReadIds` (`now-90`), fallback to full frontier.
+- `LiveState.lastSyncedDataTs: Int?` (`UserDefaults lastSyncedDataTs`, restored in both `BLEManager` inits) — updated on *every* productive backfill (`persistedSensorRows` → `Task { collector.latestHRSampleTs(beforeTs: now-90) }`) and on launch / `refreshAfterCompletedBackfill` via `AppModel.refreshSyncedDataFrontier()` (which `AppModel` now calls on `init` and before `repo.refresh`).
+- Every surface that showed `lastSyncedAt` now prefers the frontier: `TodayView.StrapSyncRow` → “Data synced up to {relativeAgo(ts)}”, `RecordingState.dataSynced`, `SyncChipState`, `HealthView`, `LiquidTodayView`, `MenuBarContent`, `HeadlessTabViews.strapSyncLine` (adds “(data)”), `LiveView` History tile. Live HR streaming in the last 90 s is intentionally hidden — historical `hrSample` frontier advances only when the strap’s history lands.
+
 ---
 
 ## 4. Apple Health write-back (outbound) reference
@@ -689,11 +706,10 @@ Watch for upstream having refactored `nextSmartAlarmDate`, the backup-notificati
 
 ## 9. Working tree state & next workstreams
 
-The working tree is clean at the 10.5.0 merge `e108c3ed` (pinned in §2; a single unpinned docs-pin
-commit sits on top). Keep each workstream
-as its own revertible commit: BLE work must be validated on a real WHOOP 4.0; analytics work lands with
-a `swift test`; app-target Swift must be compiled locally because default CI does not cover the app
-targets.
+The working tree is clean at HEAD (sleep-history menu §3.20 + frontier §3.21 on top of `e108c3ed`).
+Keep each workstream as its own revertible commit: BLE work must be validated on a real WHOOP 4.0;
+analytics work lands with a `swift test`; app-target Swift must be compiled locally because default CI
+does not cover the app targets.
 
 Known-open items as of 2026-08-20:
 

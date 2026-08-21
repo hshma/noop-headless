@@ -738,7 +738,10 @@ private struct LiveHeaderStats: View {
         }
     }
 
-    private var lastSyncLabel: String { LiveSyncFormat.lastSyncLabel(live.lastSyncedAt) }
+    private var lastSyncLabel: String {
+        if let ts = live.lastSyncedDataTs { return LiveSyncFormat.dataSyncedLabel(ts) }
+        return LiveSyncFormat.lastSyncLabel(live.lastSyncedAt)
+    }
 }
 
 /// The console centrepiece's HR half: a live BPM LiquidVessel (fills to the HR-zone fraction) with the
@@ -1020,6 +1023,9 @@ private struct LiveSignalTrustRail: View {
     private var syncDetail: String {
         if let err = live.lastSyncError { return err }
         if live.backfilling { return String(localized: "\(live.decodedChunksThisSession) decoded, \(live.consoleChunksThisSession) console") }
+        if let ts = live.lastSyncedDataTs {
+            return String(localized: "Data up to \(LiveSyncFormat.dataSyncedLabel(ts)) — live HR not included")
+        }
         return live.lastSyncedAt == nil ? String(localized: "No completed offload yet") : String(localized: "Last offload completed")
     }
 
@@ -1044,11 +1050,11 @@ private struct LiveSignalTrustRail: View {
                   tint: connectionModeColor,
                   frac: activeConnection && live.encryptedBond ? 1 : activeConnection ? 0.66 : ringStreaming ? 0.66 : live.connected ? 0.33 : nil),
             .init(title: String(localized: "History sync"),
-                  value: live.backfilling ? String(localized: "\(live.syncChunksThisSession) chunks") : LiveSyncFormat.lastSyncLabel(live.lastSyncedAt),
+                  value: live.backfilling ? String(localized: "\(live.syncChunksThisSession) chunks") : (live.lastSyncedDataTs.map { LiveSyncFormat.dataSyncedLabel($0) } ?? LiveSyncFormat.lastSyncLabel(live.lastSyncedAt)),
                   detail: syncDetail,
                   icon: "clock.arrow.circlepath",
                   tint: live.backfilling ? StrandPalette.metricCyan : StrandPalette.textSecondary,
-                  frac: live.backfilling ? 0.6 : (live.lastSyncedAt == nil ? nil : 1)),
+                  frac: live.backfilling ? 0.6 : (live.lastSyncedDataTs != nil || live.lastSyncedAt != nil ? 1 : nil)),
             .init(title: String(localized: "Battery"),
                   value: live.batteryPct.map { "\(Int($0))%" } ?? String(localized: "Unknown"),
                   detail: live.charging == true ? String(localized: "Charging") : String(localized: "Last reported by strap"),
@@ -1187,6 +1193,12 @@ private enum LiveSyncFormat {
     static func lastSyncLabel(_ ts: TimeInterval?) -> String {
         guard let ts else { return String(localized: "Never") }
         let date = Date(timeIntervalSince1970: ts)
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: date, relativeTo: Date())
+    }
+    static func dataSyncedLabel(_ ts: Int) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(ts))
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .short
         return formatter.localizedString(for: date, relativeTo: Date())

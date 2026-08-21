@@ -1122,6 +1122,11 @@ public final class BLEManager: NSObject, ObservableObject {
         self.collector = nil
         super.init()
         state.lastSyncedAt = UserDefaults.standard.object(forKey: "lastSyncedAt") as? Double
+        if let ts = UserDefaults.standard.object(forKey: "lastSyncedDataTs") as? Int {
+            state.lastSyncedDataTs = ts
+        } else if let d = UserDefaults.standard.object(forKey: "lastSyncedDataTs") as? Double {
+            state.lastSyncedDataTs = Int(d)
+        }
         // Restore identifier + background-capable central (foundation for M3 state restoration).
         #if os(iOS)
         // iOS background state preservation/restoration: the restore identifier is what makes
@@ -1258,6 +1263,11 @@ public final class BLEManager: NSObject, ObservableObject {
         self.collector = collector
         super.init()
         state.lastSyncedAt = UserDefaults.standard.object(forKey: "lastSyncedAt") as? Double
+        if let ts = UserDefaults.standard.object(forKey: "lastSyncedDataTs") as? Int {
+            state.lastSyncedDataTs = ts
+        } else if let d = UserDefaults.standard.object(forKey: "lastSyncedDataTs") as? Double {
+            state.lastSyncedDataTs = Int(d)
+        }
         // Restore identifier + background-capable central (mirrors the production initializer
         // so a restored manager matches by identifier; only exercised by tests/previews).
         #if os(iOS)
@@ -2247,6 +2257,21 @@ public final class BLEManager: NSObject, ObservableObject {
         let persistedSensorRows = (backfiller?.sessionRowsPersisted ?? 0) > 0
         if persistedSensorRows { consecutiveEmptyOffloads = 0 }
         else if consecutiveAutoContinues == 0 { consecutiveEmptyOffloads += 1 }
+        if persistedSensorRows {
+            let c = collector
+            Task { @MainActor in
+                let before = Int(Date().timeIntervalSince1970) - 90
+                var ts: Int?
+                if let c {
+                    ts = await c.latestHRSampleTs(beforeTs: before)
+                    if ts == nil { ts = await c.latestHRSampleTs() }
+                }
+                if let ts {
+                    state.lastSyncedDataTs = ts
+                    UserDefaults.standard.set(ts, forKey: "lastSyncedDataTs")
+                }
+            }
+        }
         if reason == "HISTORY_COMPLETE" {
             state.lastSyncedAt = Date().timeIntervalSince1970
             // #77 / #91: a sync that COMPLETED but discarded records must not read as a clean

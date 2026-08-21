@@ -21,6 +21,7 @@ enum SyncChipState: Equatable {
     @MainActor
     static func resolve(live: LiveState) -> SyncChipState {
         if live.backfilling { return .syncing(chunks: live.syncChunksThisSession) }
+        if let ts = live.lastSyncedDataTs { return .synced(agoText: shortAgo(TimeInterval(ts))) }
         if let ts = live.lastSyncedAt { return .synced(agoText: shortAgo(ts)) }
         if live.historySyncExperimental { return .experimentalLive }
         return .hidden

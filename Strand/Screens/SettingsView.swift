@@ -314,6 +314,7 @@ struct SettingsView: View {
                 strapCard.staggeredAppear(index: 3)
                 streakCard.staggeredAppear(index: 4)
                 featuresCard.staggeredAppear(index: 5)
+                sleepHistoryCard.staggeredAppear(index: 6)
 
                 // Lower-frequency sections collapse behind a single default-closed disclosure so the
                 // screen opens at ~6 sections instead of 11. Nothing is removed; every section here
@@ -333,7 +334,7 @@ struct SettingsView: View {
                 .staggeredAppear(index: 6)
 
                 // About stays expanded at the foot (version, links and the help sheets people return to).
-                aboutCard.staggeredAppear(index: 7)
+                aboutCard.staggeredAppear(index: 8)
             }
         }
         .alert(backupAlertTitle, isPresented: $showBackupAlert) {
@@ -1598,6 +1599,31 @@ struct SettingsView: View {
                     .foregroundStyle(StrandPalette.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+
+    private var sleepHistoryCard: some View {
+        SettingsSection(
+            icon: "bed.double.fill",
+            title: "Sleep history",
+            blurb: "Adjust bed and wake times for any recorded night. Edits are re-staged from raw and kept through the next strap sync."
+        ) {
+            NavigationLink(destination: SleepHistorySettingsView()
+                .environmentObject(model.repo)
+                .environmentObject(model.intelligence)) {
+                HStack {
+                    Text("Edit past nights")
+                        .font(StrandFont.body)
+                        .foregroundStyle(StrandPalette.textPrimary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(StrandPalette.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(LiquidPressStyle())
+            .accessibilityLabel("Edit past nights sleep times")
         }
     }
 

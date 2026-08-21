@@ -217,6 +217,9 @@ struct SyncTab: View {
     }
 
     private var strapSyncLine: String {
+        if let ts = live.lastSyncedDataTs {
+            return Date(timeIntervalSince1970: TimeInterval(ts)).formatted(.relative(presentation: .named)) + String(localized: " (data)")
+        }
         guard let t = live.lastSyncedAt else { return String(localized: "Never") }
         return Date(timeIntervalSince1970: t).formatted(.relative(presentation: .named))
     }
@@ -502,6 +505,16 @@ struct SettingsTab: View {
                 }
                 alarmSection
                 backgroundSyncSection
+                Section("Sleep history") {
+                    NavigationLink(destination: SleepHistorySettingsView()
+                        .environmentObject(model.repo)
+                        .environmentObject(model.intelligence)) {
+                        Label("Edit past nights", systemImage: "bed.double.fill")
+                    }
+                    Text("Adjust bed and wake times for any recorded night. Edits are re-staged from raw and kept through the next sync.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 diagnosticsSection
                 Section("About") {
                     LabeledContent("Version", value: appVersion)

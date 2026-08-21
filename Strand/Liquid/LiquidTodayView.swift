@@ -2424,6 +2424,9 @@ private struct LiquidSyncStatusRow: View {
     var body: some View {
         if live.backfilling {
             row(String(localized: "Strap history"), value: chunks, tone: StrandPalette.accent)
+        } else if let ts = live.lastSyncedDataTs {
+            row(String(localized: "Strap history"),
+                value: String(localized: "Data up to \(relativeAgo(TimeInterval(ts)))"), tone: StrandPalette.textPrimary)
         } else if let ts = live.lastSyncedAt {
             row(String(localized: "Strap history"),
                 value: String(localized: "Synced \(relativeAgo(ts))"), tone: StrandPalette.textPrimary)

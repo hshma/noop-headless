@@ -391,6 +391,8 @@ public final class LiveState: ObservableObject {
     /// came — i.e. caught up). Drives the sync tile + the staleness nudge.
     @Published public var lastSyncedAt: TimeInterval?
 
+    @Published public var lastSyncedDataTs: Int?
+
     /// Set when an offload ended abnormally (the idle watchdog fired — the strap went quiet mid-sync),
     /// so a stalled history download isn't silent. Cleared by the next successful HISTORY_COMPLETE.
     /// Process-local on purpose (mirrors Android, ed6a31d): the next connect / 15-min tick re-offloads

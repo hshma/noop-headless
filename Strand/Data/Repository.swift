@@ -405,6 +405,19 @@ final class Repository: ObservableObject {
         return latest
     }
 
+    func latestSyncedHRTimestamp(excludingLiveBufferSeconds: Int = 90) async -> Int? {
+        guard let store = await ensureStore() else { return nil }
+        let beforeTs = Int(Date().timeIntervalSince1970) - excludingLiveBufferSeconds
+        var latest: Int?
+        for id in importedReadIds {
+            if let ts = (try? await store.latestHRSampleTs(deviceId: id, beforeTs: beforeTs)) ?? nil {
+                latest = max(latest ?? ts, ts)
+            }
+        }
+        if let ts = latest { return ts }
+        return await unionLatestHRSampleTs(store: store)
+    }
+
     /// Today's row, by the device's LOGICAL local day , NOT just the newest stored row, which after a
     /// historical import was months-old data shown as today's hero (issue #23). The logical day rolls at
     /// 04:00 local (see `logicalDayKey`), so between midnight and 4am we keep resolving the prior logical

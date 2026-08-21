@@ -771,13 +771,12 @@ struct TodayView: View {
     /// DOES observe `live` calls this. Past days aren't "recording", so it's nil off offset 0.
     static func recordingState(live: LiveState, selectedDayOffset: Int) -> RecordingState? {
         guard selectedDayOffset == 0 else { return nil }
-        // #580, a connected WHOOP 5/MG streaming live HR but offloading no history reads "Connected,         // history sync is experimental on 5.0" rather than a WHOOP-4-style "not recording"/sync-error.
-        // BLEManager only flips this true while connected + streaming, so it overrides the honest mapper.
         if live.connected && live.historySyncExperimental { return .historyExperimental }
         return RecordingState.resolve(connected: live.connected,
-                                      heartRate: live.heartRate,
-                                      lastSyncedAt: live.lastSyncedAt,
-                                      sustainedEmptyOffload: live.sustainedEmptyOffload)
+                                     heartRate: live.heartRate,
+                                     lastSyncedAt: live.lastSyncedAt,
+                                     lastSyncedDataTs: live.lastSyncedDataTs,
+                                     sustainedEmptyOffload: live.sustainedEmptyOffload)
     }
 
     // MARK: Component 4, provenance badge (the real per-day merge winner)
@@ -4771,6 +4770,7 @@ private struct RecordingStatusLight: View {
         switch state {
         case .recording:           return StrandPalette.statusPositive
         case .lastSynced:          return StrandPalette.statusWarning
+        case .dataSynced:          return StrandPalette.statusWarning
         case .notRecording:        return Color(red: 0.98, green: 0.27, blue: 0.23)
         case .historyExperimental: return StrandPalette.accent
         case .connectedNoData:     return StrandPalette.accent
@@ -4870,7 +4870,7 @@ private struct StrapSyncRow: View {
                 HStack(alignment: .top, spacing: 10) {
                     SourceBadge("Strap sync",
                                 tint: live.lastSyncError != nil ? StrandPalette.statusWarning
-                                    : live.lastSyncedAt != nil ? StrandPalette.accent
+                                    : (live.lastSyncedDataTs != nil || live.lastSyncedAt != nil) ? StrandPalette.accent
                                     : StrandPalette.textTertiary)
                     Spacer()
                     if let error = live.lastSyncError {
@@ -4879,6 +4879,10 @@ private struct StrapSyncRow: View {
                             .foregroundStyle(StrandPalette.statusWarning)
                             .multilineTextAlignment(.trailing)
                             .fixedSize(horizontal: false, vertical: true)
+                    } else if let ts = live.lastSyncedDataTs {
+                        Text("Data synced up to \(relativeAgo(TimeInterval(ts), now: context.date.timeIntervalSince1970))")
+                            .font(StrandFont.captionNumber)
+                            .foregroundStyle(StrandPalette.textSecondary)
                     } else if let at = live.lastSyncedAt {
                         Text("History synced \(relativeAgo(at, now: context.date.timeIntervalSince1970))")
                             .font(StrandFont.captionNumber)
@@ -5082,6 +5086,7 @@ enum RecordingState: Equatable {
     case recording
     /// Not connected now but synced `minutesAgo` minutes back, reconnect to pull the latest.
     case lastSynced(minutesAgo: Int)
+    case dataSynced(minutesAgo: Int)
     /// Strap not connected and nothing fresh to fall back on.
     case notRecording
     /// #580, a connected WHOOP 5/MG streaming live HR fine, but its firmware hands over no history
@@ -5099,6 +5104,7 @@ enum RecordingState: Equatable {
         switch self {
         case .recording:                 return "Recording"
         case .lastSynced(let mins):      return "Last synced \(mins)m ago"
+        case .dataSynced(let mins):      return "Data synced up to \(mins)m ago"
         case .notRecording:              return "Not recording"
         case .historyExperimental:       return "Connected"
         case .connectedNoData:           return "Connected"
@@ -5110,6 +5116,7 @@ enum RecordingState: Equatable {
         switch self {
         case .recording:           return "Your strap is connected and saving data."
         case .lastSynced:          return "Reconnect to pull the latest."
+        case .dataSynced:          return "Historical data up to that time — live HR not included."
         case .notRecording:        return "Strap not connected. Tap to connect."
         case .historyExperimental: return "History sync is experimental on 5.0."
         case .connectedNoData:     return "No live heart rate or synced history yet this session."
@@ -5123,6 +5130,8 @@ enum RecordingState: Equatable {
             return String(localized: "Recording. Your strap is connected and saving data.")
         case .lastSynced(let mins):
             return String(localized: "Last synced \(mins) minutes ago. Reconnect to pull the latest.")
+        case .dataSynced(let mins):
+            return String(localized: "Data synced up to \(mins) minutes ago. Historical data — live HR not included.")
         case .notRecording:
             return String(localized: "Not recording. Strap not connected. Tap to connect.")
         case .historyExperimental:
@@ -5143,11 +5152,17 @@ enum RecordingState: Equatable {
     static func resolve(connected: Bool,
                         heartRate: Int?,
                         lastSyncedAt: TimeInterval?,
+                        lastSyncedDataTs: Int? = nil,
                         sustainedEmptyOffload: Bool = false,
                         now: TimeInterval = Date().timeIntervalSince1970) -> RecordingState {
         if connected && heartRate != nil { return .recording }
-        if connected && heartRate == nil && (lastSyncedAt == nil || sustainedEmptyOffload) {
+        if connected && heartRate == nil && (lastSyncedAt == nil && lastSyncedDataTs == nil || sustainedEmptyOffload) {
             return .connectedNoData
+        }
+        if let ts = lastSyncedDataTs {
+            let secs = max(0, now - TimeInterval(ts))
+            let mins = Int((secs / 60).rounded(.up))
+            return .dataSynced(minutesAgo: mins)
         }
         if let at = lastSyncedAt {
             let secs = max(0, now - at)

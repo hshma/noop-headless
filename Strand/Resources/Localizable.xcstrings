@@ -284,6 +284,9 @@
         }
       }
     },
+    " (data)" : {
+
+    },
     " %@ · typically %@ to %@, %lld." : {
       "localizations" : {
         "de" : {
@@ -1498,7 +1501,6 @@
       }
     },
     "%@ – %@" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -27900,6 +27902,12 @@
           }
         }
       }
+    },
+    "Adjust bed and wake times for any recorded night. Edits are re-staged from raw and kept through the next sync." : {
+
+    },
+    "Adjust bed and wake times. Edits are re-staged from raw and survive the next sync." : {
+
     },
     "Adjust manually" : {
       "localizations" : {
@@ -57688,6 +57696,9 @@
         }
       }
     },
+    "Correct when you went to bed and woke. Stages are re-derived; the edit is kept through the next sync." : {
+
+    },
     "Could not take over" : {
       "localizations" : {
         "de" : {
@@ -69433,6 +69444,9 @@
           }
         }
       }
+    },
+    "Edit past nights" : {
+
     },
     "Edit sleep times" : {
       "localizations" : {
@@ -101406,6 +101420,16 @@
         }
       }
     },
+    "Length %lldh %lldm" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Length %1$lldh %2$lldm"
+          }
+        }
+      }
+    },
     "Less" : {
       "localizations" : {
         "de" : {
@@ -120732,6 +120756,9 @@
           }
         }
       }
+    },
+    "No sleep sessions yet. Wear the strap overnight." : {
+
     },
     "No sleep tracked last night" : {
       "localizations" : {
@@ -164736,6 +164763,9 @@
           }
         }
       }
+    },
+    "Sleep history" : {
+
     },
     "Sleep marks" : {
       "localizations" : {

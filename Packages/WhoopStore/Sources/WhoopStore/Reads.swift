@@ -346,6 +346,18 @@ extension WhoopStore {
         }
     }
 
+    public func latestHRSampleTs(deviceId: String, beforeTs: Int) async throws -> Int? {
+        try syncRead { db in
+            try Int.fetchOne(db, sql: """
+                SELECT MAX(m) FROM (
+                    SELECT (SELECT MAX(ts) FROM hrSample WHERE deviceId = ? AND ts < ?) AS m
+                    UNION ALL
+                    SELECT (SELECT MAX(ts) FROM ppgHrSample WHERE deviceId = ? AND ts < ?)
+                )
+                """, arguments: [deviceId, beforeTs, deviceId, beforeTs])
+        }
+    }
+
     /// Aggregate storage footprint: total decoded rows, raw batch count, total raw byteSize.
     public func storageStats() async throws -> (decodedRows: Int, rawBatches: Int, rawBytes: Int) {
         try syncRead { db in
