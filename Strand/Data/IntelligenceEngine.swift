@@ -2510,7 +2510,13 @@ final class IntelligenceEngine: ObservableObject {
         }
         let deepWindow = UserDefaults.standard.string(forKey: UnitPrefs.hrvWindowKey) == HrvWindow.deep.rawValue
         for (day, rows) in byDay {
-            guard let baseDaily = (try? await store.dailyMetrics(deviceId: computedId, from: day, to: day))?.first else { continue }
+            let baseDaily: DailyMetric
+            if let existing = (try? await store.dailyMetrics(deviceId: computedId, from: day, to: day))?.first {
+                baseDaily = existing
+            } else {
+                let totalSleep = rows.reduce(0.0) { $0 + Double($1.endTs - $1.effectiveStartTs) / 60.0 }
+                baseDaily = DailyMetric(day: day, totalSleepMin: totalSleep, efficiency: nil, deepMin: nil, remMin: nil, lightMin: nil, disturbances: nil, restingHr: nil, avgHrv: nil, recovery: nil, strain: nil, exerciseCount: nil)
+            }
             let detected = (try? await store.sleepSessions(deviceId: computedId, from: 0, to: Int(Date().timeIntervalSince1970), limit: 4000))?.filter {
                 AnalyticsEngine.dayString($0.endTs, offsetSec: TimeZone.current.secondsFromGMT()) == day && !$0.userEdited
             } ?? []
