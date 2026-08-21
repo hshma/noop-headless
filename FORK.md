@@ -55,8 +55,8 @@ unchanged from upstream's hard constraints.
 - **Remotes:** `upstream` → `https://github.com/ryanbr/noop` (tracks `upstream/main`).
 - **`main` (local)** = upstream main. Currently at `d4b7cc8a` = **Release 10.1.0**.
 - **`upstream/main`** = `8ddfbe0e` = **Release 10.5.0** (merged into `local` as `e108c3ed`).
-- **`local` (local)** = the fork / development branch. HEAD sits a few commits above the
-  10.5.0 merge `e108c3ed` (chain below) — adds bundle-id fix, health-defer revert, sleep-history menu + frontier.
+- **`local` (local)** = the fork / development branch. HEAD `e5a5edf5` sits 5 commits above the
+  10.5.0 merge `e108c3ed` (chain below) — bundle-id fix, health-defer revert, sleep-history menu + frontier, recompute button + Health force, missing-daily fix, bloat cleanup.
 
 History chain:
 
@@ -99,7 +99,11 @@ d4b7cc8a  (upstream/main, main)  Release 10.1.0: add to AltStore source
          (one unpinned docs-pin commit sits on top of this merge)
     a33b2b7d  Change bundle identifier to match current contributor
     a505e51f  Revert health sync defer during strap syncing which was mistakenly believed to distrupt strap sync
-    [new]     Sleep history editor in Settings + data frontier “Data synced up to”  <- HEAD of `local`
+    f012c19a  Sleep history editor in Settings + data frontier “Data synced up to”
+    a7831939  Recompute metrics button for edited nights and force HealthKit write
+    258cce0c  Fix edited-night vitals not reaching Health (owner + Health force)
+    70cfb29c  Fix recompute for edited nights missing daily
+    e5a5edf5  Clean up sleep history bloat  <- HEAD of `local`
 ```
 
 Because the fork started as an unrelated history snapshot, the first upstream merge had to be forced
@@ -112,10 +116,12 @@ normal `git merge` (see §7) — no special flag needed.
 (`72b6f41c` — Android tree removed, §3.18), the HealthKit BMR/resting-HR writes (§3.16–3.17), the
 WHOOP-only wizard and the analyze-watermark fix (§3.14–3.15). The merge's ride-along repairs
 (`TodayHistoryWideCache.vo2maxToday`, the `highResQuantityWriteIds` array body, `NOOP.entitlements`,
-this doc) are inside `e108c3ed` — see §3.19. Two small follow-ups sit on top: bundle-id contributor fix
-and revert of the mistaken health-defer, then **sleep-history menu (§3.20) + frontier (§3.21)**.
-Working tree is clean after those (ignoring the build-generated `.xcstrings`/entitlements churn, which is
-reverted before each commit). `MARKETING_VERSION` is **10.5.0** / build **230** (adopted from upstream).
+this doc) are inside `e108c3ed` — see §3.19. Five follow-ups sit on top: bundle-id fix (`a33b2b7d`),
+health-defer revert (`a505e51f`), **sleep-history menu §3.20 + frontier §3.21** (`f012c19a`),
+**recompute button §3.22** (`a7831939` + `258cce0c` owner/Health fix + `70cfb29c` missing-daily fix) and
+bloat cleanup (`e5a5edf5`). Working tree is clean after those (ignoring the build-generated
+`.xcstrings`/entitlements churn, which is reverted before each commit). `MARKETING_VERSION` is
+**10.5.0** / build **230** (adopted from upstream, `project.yml:20`).
 
 ---
 
@@ -183,10 +189,11 @@ merged-kept HealthKit bits:
 - `avgSdnn` mirrored into the Apple-health read path (`avgSdnn: a.hrv`)
 
 ### 3.5 AppModel headless patches (`Strand/App/AppModel.swift`)
-On a merge, `AppModel.swift` is **upstream base + two headless patches** (do not take it wholesale
+On a merge, `AppModel.swift` is **upstream base + three headless patches** (do not take it wholesale
 "ours", because upstream's `SourceCoordinator` needs upstream's `polarDebugLoggingKey`):
 - `refreshAfterCompletedBackfill()` does **not** call `await WidgetSnapshot.publish(from:)` (that
-  type is stripped), but **does** keep `await healthWriteBack?()` under `#if os(iOS)`.
+  type is stripped), but **does** keep `await healthWriteBack?()` under `#if os(iOS)` and now also
+  `refreshSyncedDataFrontier()` (`§3.21` — `LiveState.lastSyncedDataTs` from `Repository`).
 - `evaluateStrainTarget()` computes `target21` with a **statement-level** `#if os(macOS)`
   (`CoupledView.optimalStrainRange(...)?.lowerBound` on macOS, `let target21: Int? = nil` otherwise).
   Putting `#if` inside an argument list fails to compile ("Expected expression in list of
@@ -197,12 +204,12 @@ On a merge, `AppModel.swift` is **upstream base + two headless patches** (do not
 ### 3.6 `project.yml` (hand-merged; base = ours)
 - Headless **target/dependency set preserved** — no `APP_GROUP_ID`, no widget/watch/LiveActivity/
   `StrandiOSShared` targets.
-- `MARKETING_VERSION` = `10.1.0`.
+- `MARKETING_VERSION` = `10.5.0` / build `230` (`project.yml:20`, `CURRENT_PROJECT_VERSION:230`).
 - Added upstream **PolarProtocol** package (global + `Strand` deps + `NOOPiOS` deps).
 - Added iOS capabilities/plist keys adopted from upstream: background modes `location` + `fetch`,
-  `BGTaskSchedulerPermittedIdentifiers: $(PRODUCT_BUNDLE_IDENTIFIER).debugexport`,
-  `NSLocationWhenInUseUsageDescription`, `NSMotionUsageDescription`,
-  `UIFileSharingEnabled` + `LSSupportsOpeningDocumentsInPlace`.
+  `BGTaskSchedulerPermittedIdentifiers: $(PRODUCT_BUNDLE_IDENTIFIER).debugexport` (+ `.sync` and
+  `.healthwriteback` for background catch-up and Health write-back), `NSLocationWhenInUseUsageDescription`,
+  `NSMotionUsageDescription`, `UIFileSharingEnabled` + `LSSupportsOpeningDocumentsInPlace`.
 - `StrandTests` source excludes `WidgetSnapshotTests.swift` (that test targets the stripped
   `WidgetSnapshot`).
 
@@ -711,10 +718,10 @@ Watch for upstream having refactored `nextSmartAlarmDate`, the backup-notificati
 
 ## 9. Working tree state & next workstreams
 
-The working tree is clean at HEAD (sleep-history menu §3.20 + frontier §3.21 on top of `e108c3ed`).
+The working tree is clean at HEAD `e5a5edf5` (sleep-history menu §3.20 + frontier §3.21 + recompute §3.22 on top of `e108c3ed`; see §2 chain).
 Keep each workstream as its own revertible commit: BLE work must be validated on a real WHOOP 4.0;
 analytics work lands with a `swift test`; app-target Swift must be compiled locally because default CI
-does not cover the app targets.
+does not cover the app targets. `xcodegen generate` after `project.yml` edits; `NOOPiOS` is the bar.
 
 Known-open items as of 2026-08-20:
 
