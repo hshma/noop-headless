@@ -9,7 +9,6 @@ struct SleepHistorySettingsView: View {
     @EnvironmentObject var model: AppModel
     @State private var sessions: [CachedSleepSession] = []
     @State private var editTarget: EditTarget?
-    @State private var deleteTarget: CachedSleepSession?
     @State private var recomputing = false
     @State private var recomputeFeedback: String?
 
