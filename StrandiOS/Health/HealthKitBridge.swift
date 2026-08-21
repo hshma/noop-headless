@@ -41,6 +41,7 @@ final class HealthKitBridge: ObservableObject {
     /// Without this, a strap offload finishing during the foreground read/write pass was deferred until
     /// the next app open even though the newly-banked rows were already available locally.
     private var writeBackPending = false
+    private var writeBackPendingForce = false
     /// The most recent failure surfaced by `sync` / `writeBack`. Cleared on a successful run. UI binds
     /// here so an Apple Health auth revoke, quota hit, or invalid sample is visible instead of silent.
     @Published private(set) var lastError: String?
@@ -734,13 +735,14 @@ final class HealthKitBridge: ObservableObject {
         guard auth == .authorized else { return true }
         guard !syncing else {
             writeBackPending = true
+            writeBackPendingForce = true
             return true
         }
         syncing = true
         defer { finishHealthPass() }
         guard let store = await repo.storeHandle() else { return false }
         do {
-            try await writeBack(whoopStore: store, force: true)
+            try await writeBack(whoopStore: store, days: 30, force: true)
             lastError = nil
             return true
         } catch {
@@ -798,8 +800,10 @@ final class HealthKitBridge: ObservableObject {
     private func finishHealthPass() {
         syncing = false
         guard writeBackPending else { return }
+        let wasForce = writeBackPendingForce
         writeBackPending = false
-        Task { await writeBackAfterNewData() }
+        writeBackPendingForce = false
+        Task { _ = await wasForce ? forceWriteBackAfterNewData() : writeBackAfterNewData() }
     }
 
     // MARK: - Write back (NOOP → Health)
@@ -869,7 +873,10 @@ final class HealthKitBridge: ObservableObject {
         let importedSleeps = (try? await whoopStore.sleepSessions(deviceId: noopDeviceId, from: fromTs, to: nowTs, limit: 200)) ?? []
         var sleepsByStart: [Int: CachedSleepSession] = [:]
         for s in computedSleeps { sleepsByStart[s.startTs] = s }
-        for s in importedSleeps { sleepsByStart[s.startTs] = s }
+        for s in importedSleeps {
+            if let existing = sleepsByStart[s.startTs], existing.userEdited { continue }
+            sleepsByStart[s.startTs] = s
+        }
         let sessions = sleepsByStart.keys.sorted().map { sleepsByStart[$0]! }
 
         var firstError: Error?

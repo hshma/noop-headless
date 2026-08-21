@@ -2407,7 +2407,7 @@ final class IntelligenceEngine: ObservableObject {
         return (Baselines.deviation(v, state: b).delta * 100.0).rounded() / 100.0
     }
 
-    private func recomputeVitalsForEditedDay(day: String, editedRows: [CachedSleepSession], detected: [CachedSleepSession], baseDaily: DailyMetric, nightlySkin: Double?, store: WhoopStore, owner: String, deepHrvWindow: Bool) async -> (daily: DailyMetric, nightlySkin: Double?)? {
+    private func recomputeVitalsForEditedDay(day: String, editedRows: [CachedSleepSession], detected: [CachedSleepSession], baseDaily: DailyMetric, nightlySkin: Double?, store: WhoopStore, deepHrvWindow: Bool) async -> (daily: DailyMetric, nightlySkin: Double?)? {
         guard !editedRows.isEmpty else { return nil }
         var allEditedByStart: [Int: CachedSleepSession] = [:]
         for r in editedRows { allEditedByStart[r.startTs] = r }
@@ -2426,6 +2426,10 @@ final class IntelligenceEngine: ObservableObject {
         guard !combinedRows.isEmpty else { return nil }
         let lo = (combinedRows.map { $0.effectiveStartTs }.min() ?? 0) - 3600
         let hi = (combinedRows.map { $0.endTs }.max() ?? 0) + 3600
+        let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+        let regDevices = (try? registry.all()) ?? []
+        let regActiveId = (try? registry.activeDeviceId()) ?? deviceId
+        let owner = await Self.resolveDayOwner(day: day, from: lo, to: hi, store: store, devices: regDevices, activeId: regActiveId, registry: registry, fallbackDeviceId: deviceId)
         let hr = (try? await store.hrSamples(deviceId: owner, from: lo, to: hi, limit: 200_000)) ?? []
         let rr = (try? await store.rrIntervals(deviceId: owner, from: lo, to: hi, limit: 200_000)) ?? []
         let skinSamples = (try? await store.skinTempSamples(deviceId: owner, from: lo, to: hi, limit: 200_000)) ?? []
@@ -2510,9 +2514,8 @@ final class IntelligenceEngine: ObservableObject {
             let detected = (try? await store.sleepSessions(deviceId: computedId, from: 0, to: Int(Date().timeIntervalSince1970), limit: 4000))?.filter {
                 AnalyticsEngine.dayString($0.endTs, offsetSec: TimeZone.current.secondsFromGMT()) == day && !$0.userEdited
             } ?? []
-            let owner = (try? DeviceRegistryStore(dbQueue: store.registryWriter).activeDeviceId()) ?? deviceId
             let nightlySkin: Double? = (try? await store.metricSeries(deviceId: computedId, key: "skin_temp_mean", from: day, to: day))?.first?.value
-            if let recomputed = await recomputeVitalsForEditedDay(day: day, editedRows: rows, detected: detected, baseDaily: baseDaily, nightlySkin: nightlySkin, store: store, owner: owner, deepHrvWindow: deepWindow) {
+            if let recomputed = await recomputeVitalsForEditedDay(day: day, editedRows: rows, detected: detected, baseDaily: baseDaily, nightlySkin: nightlySkin, store: store, deepHrvWindow: deepWindow) {
                 _ = try? await store.upsertDailyMetrics([recomputed.daily], deviceId: computedId)
                 if let skin = recomputed.nightlySkin {
                     _ = try? await store.upsertMetricSeries([MetricPoint(day: day, key: "skin_temp_mean", value: skin)], deviceId: computedId)
