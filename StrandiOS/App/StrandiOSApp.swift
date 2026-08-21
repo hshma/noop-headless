@@ -50,7 +50,7 @@ struct StrandiOSApp: App {
         // #1278: the Apple Health gate needs the strap's offload state, which the bridge never holds.
         // Read it through the model so `sync` / `writeBackAfterNewData` can defer while the band is
         // mid-backfill (the scenePhase block kicks the offload and syncs Health in parallel).
-        bridge.isStrapBackfilling = { [weak model] in model?.live.backfilling ?? false }
+        // bridge.isStrapBackfilling = { [weak model] in model?.live.backfilling ?? false }
         // Headless background catch-up (default ON): register the BGAppRefresh handler and arm its first
         // window. The handler's post-sync step is the same scenePhase stairs — Health sync then cache
         // refresh — so a night synced in the background reaches Apple Health without a reopen. Must be

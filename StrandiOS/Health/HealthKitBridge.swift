@@ -61,7 +61,7 @@ final class HealthKitBridge: ObservableObject {
     /// The bridge holds no `LiveState` reference of its own; the iOS app root wires this closure
     /// alongside `healthWriteBack` (#1278). When true, `sync` and the write-back defer wholesale
     /// rather than race the chunk-by-chunk hydration with a read + re-write pass.
-    var isStrapBackfilling: () -> Bool = { false }
+    // var isStrapBackfilling: () -> Bool = { false }
 
     /// Recomputed `needsWritePermission` off the live share statuses. Called wherever `auth` or the
     /// granted set may have changed, and when the Sync card appears (a Settings › Health round-trip
@@ -491,7 +491,7 @@ final class HealthKitBridge: ObservableObject {
         // this read + re-write would race the catch-up (the #1021 write race, from the read side).
         // Defer: the post-backfill trailing refresh still fires the write-back, and the observer /
         // scenePhase / background paths re-run and cover the window.
-        if isStrapBackfilling() { return false }
+        // if isStrapBackfilling() { return false }
         guard !syncing else {
             // A full sync includes write-back. If new strap data is landing concurrently, guarantee one
             // final write-only reconciliation after the current owner releases the bridge.
@@ -740,7 +740,7 @@ final class HealthKitBridge: ObservableObject {
         // call (~2 s later) cannot publish half an offload's aggregates. The trailing post-backfill
         // refresh fires this again 2 s after the LAST slice (backfilling already false), so a deferred
         // write is simply re-run at the natural end of the session — nothing is permanently lost.
-        if isStrapBackfilling() { return true }
+        // if isStrapBackfilling() { return true }
         // No authorization is a successful no-op for a background task. The scheduler is cancelled by
         // its app-owned operation after observing this state, so it does not keep waking unnecessarily.
         guard auth == .authorized else { return true }
