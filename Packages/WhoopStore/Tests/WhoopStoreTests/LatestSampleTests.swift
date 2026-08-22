@@ -60,4 +60,39 @@ final class LatestSampleTests: XCTestCase {
         let c = try await store.latestHRSampleTs(deviceId: "c")
         XCTAssertNil(c)
     }
+
+    /// The `beforeTs:` variant (the §3.21 data frontier) must be a STRICT upper bound: rows AT the
+    /// bound are excluded (the live-HR buffer contract), a bound above everything returns the newest
+    /// row, and nothing older than the bound means nil — never a fallback to the unfiltered latest.
+    func testLatestHRSampleTsBeforeTsIsAStrictUpperBound() async throws {
+        let store = try await WhoopStore.inMemory()
+        try await store.upsertDevice(id: "d", mac: nil, name: nil)
+        _ = try await store.insert(
+            Streams(hr: [HRSample(ts: 100, bpm: 60), HRSample(ts: 250, bpm: 61)]), deviceId: "d")
+        // ts == beforeTs is excluded.
+        let atBound = try await store.latestHRSampleTs(deviceId: "d", beforeTs: 250)
+        XCTAssertEqual(atBound, 100)
+        // A bound above every row returns the newest row.
+        let aboveAll = try await store.latestHRSampleTs(deviceId: "d", beforeTs: 300)
+        XCTAssertEqual(aboveAll, 250)
+        // Nothing older than the bound → nil (the caller surfaces an honest "nothing banked yet").
+        let belowOldest = try await store.latestHRSampleTs(deviceId: "d", beforeTs: 100)
+        XCTAssertNil(belowOldest)
+    }
+
+    /// The bound applies to the hr/ppg UNION, not each stream separately: whichever stream holds the
+    /// newest row UNDER the bound wins, and a newer measured row past the bound must not leak through.
+    func testLatestHRSampleTsBeforeTsCapsTheTwoStreamUnion() async throws {
+        let store = try await WhoopStore.inMemory()
+        try await store.upsertDevice(id: "d", mac: nil, name: nil)
+        _ = try await store.insert(Streams(ppgHr: [PpgHrSample(ts: 300, bpm: 62, conf: 0.8)]), deviceId: "d")
+        _ = try await store.insert(Streams(hr: [HRSample(ts: 900, bpm: 60)]), deviceId: "d")
+
+        // The measured row (900) sits past the bound; the PPG row (300) must win under it.
+        let capped = try await store.latestHRSampleTs(deviceId: "d", beforeTs: 500)
+        XCTAssertEqual(capped, 300)
+        // Unbound (past everything), the measured row wins again.
+        let uncapped = try await store.latestHRSampleTs(deviceId: "d", beforeTs: 1_000)
+        XCTAssertEqual(uncapped, 900)
+    }
 }
