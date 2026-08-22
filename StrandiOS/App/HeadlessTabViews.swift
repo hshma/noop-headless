@@ -438,10 +438,6 @@ struct SettingsTab: View {
     @EnvironmentObject private var live: LiveState
     @EnvironmentObject private var behavior: BehaviorStore
     @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
-    // Sleep-staging experiments — the SAME keys/defaults the full app's Settings › Experimental uses,
-    // so flipping either here behaves identically (the headless build excludes Screens/SettingsView).
-    @AppStorage(PuffinExperiment.experimentalSleepV2Key) private var experimentalSleepV2Enabled = true
-    @AppStorage(PuffinExperiment.motionAwareWakeKey) private var motionAwareWakeEnabled = false
     @State private var diagnosticsBusy = false
     @State private var diagnosticsError: String?
 
@@ -509,7 +505,6 @@ struct SettingsTab: View {
                 }
                 alarmSection
                 backgroundSyncSection
-                experimentalSection
                 Section("Sleep history") {
                     NavigationLink(destination: SleepHistorySettingsView()
                         .environmentObject(model.repo)
@@ -586,34 +581,6 @@ struct SettingsTab: View {
     /// was closed reaches Health without a reopen. iOS decides when the window arrives, so the copy is
     /// honest about cadence and about the locked-phone limit (the data-protected store is unreadable
     /// while locked — `BackgroundSync` re-submits and the next window tries again).
-    /// Sleep-staging experiments (mirrors the full app's Settings › Experimental "Sleep staging" card,
-    /// which this headless build cannot ship — Screens/ is excluded from NOOPiOS). V2 is the shipped
-    /// default; V1 is the fallback lever, and motion-aware wake refinement (#364) stays default OFF.
-    private var experimentalSection: some View {
-        Section {
-            Toggle(isOn: $experimentalSleepV2Enabled) {
-                Label("Sleep staging (V2)", systemImage: "bed.double.fill")
-                    .font(StrandFont.subhead)
-            }
-            .tint(StrandPalette.accent)
-            Text("The transparent cardiorespiratory recipe — the default. Turn off to fall back to the older V1 staging.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Toggle(isOn: $motionAwareWakeEnabled) {
-                Label("Motion-aware wake refinement", systemImage: "figure.walk")
-                    .font(StrandFont.subhead)
-            }
-            .tint(StrandPalette.accent)
-            Text("Folds a scored wake block back into light sleep unless there's real evidence of getting up (locomotion, posture change). Off by default.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        } header: {
-            Text("Experimental")
-        } footer: {
-            Text("Applies to nights staged from now on; changing either re-derives staging on future syncs.")
-        }
-    }
-
     @ViewBuilder private var backgroundSyncSection: some View {
         Section {
             Toggle(isOn: Binding(
