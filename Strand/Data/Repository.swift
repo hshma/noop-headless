@@ -405,6 +405,10 @@ final class Repository: ObservableObject {
         return latest
     }
 
+    /// The newest banked (synced/imported) HR sample across the union, excluding anything inside the live
+    /// buffer (`excludingLiveBufferSeconds`), so live 0x2A37 streaming can never masquerade as synced
+    /// history. Nil means nothing is banked beyond the buffer — an honest "no synced data yet", NOT a
+    /// fallback to the unfiltered frontier (which would leak live HR into "data synced up to").
     func latestSyncedHRTimestamp(excludingLiveBufferSeconds: Int = 90) async -> Int? {
         guard let store = await ensureStore() else { return nil }
         let beforeTs = Int(Date().timeIntervalSince1970) - excludingLiveBufferSeconds
@@ -414,8 +418,7 @@ final class Repository: ObservableObject {
                 latest = max(latest ?? ts, ts)
             }
         }
-        if let ts = latest { return ts }
-        return await unionLatestHRSampleTs(store: store)
+        return latest
     }
 
     /// Today's row, by the device's LOGICAL local day , NOT just the newest stored row, which after a

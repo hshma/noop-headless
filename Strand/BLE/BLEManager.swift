@@ -2260,12 +2260,12 @@ public final class BLEManager: NSObject, ObservableObject {
         if persistedSensorRows {
             let c = collector
             Task { @MainActor in
+                // Filtered frontier only (live buffer excluded). No unfiltered fallback: a nil here
+                // means nothing is banked past the live window yet, and showing a live-HR ts as
+                // "data synced up to" would be exactly the dishonesty this chip exists to avoid.
                 let before = Int(Date().timeIntervalSince1970) - 90
                 var ts: Int?
-                if let c {
-                    ts = await c.latestHRSampleTs(beforeTs: before)
-                    if ts == nil { ts = await c.latestHRSampleTs() }
-                }
+                if let c { ts = await c.latestHRSampleTs(beforeTs: before) }
                 if let ts {
                     state.lastSyncedDataTs = ts
                     UserDefaults.standard.set(ts, forKey: "lastSyncedDataTs")
