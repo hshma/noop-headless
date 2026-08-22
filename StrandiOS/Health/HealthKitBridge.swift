@@ -921,11 +921,21 @@ final class HealthKitBridge: ObservableObject {
         // user's recovery/HRV/RHR/SpO₂/resp lives, then union with any imported `noopDeviceId` rows so
         // a user who ALSO imported a WHOOP export still gets the imported values. Imported overrides
         // computed per day, matching the dashboard's source precedence.
+        //
+        // Fork exception (mirrors the sleepsByStart userEdited rule above): a day holding a hand-EDITED
+        // night keeps its COMPUTED row — that row is what §3.22's recompute wrote, and letting the
+        // imported CSV daily override it would silently discard the correction at Health-write time.
+        // Only when a computed row actually exists for the day (the recompute always creates one).
+        let editedDays = Set(sessions.filter { $0.userEdited && $0.endTs > $0.effectiveStartTs }
+            .map { HealthKitBridge.dayString(Date(timeIntervalSince1970: TimeInterval($0.endTs))) })
         let computed = (try? await whoopStore.dailyMetrics(deviceId: computedDeviceId, from: from, to: to)) ?? []
         let imported = (try? await whoopStore.dailyMetrics(deviceId: noopDeviceId, from: from, to: to)) ?? []
         var byDay: [String: DailyMetric] = [:]
         for r in computed { byDay[r.day] = r }   // computed first
-        for r in imported { byDay[r.day] = r }   // imported overrides
+        for r in imported {
+            if editedDays.contains(r.day), byDay[r.day] != nil { continue }   // edited night → recomputed row wins
+            byDay[r.day] = r   // imported overrides
+        }
         let rows = byDay.keys.sorted().map { byDay[$0]! }
 
         // #1278: the night's wear-gated absolute wrist-temp mean (°C), published by the analytics pass
