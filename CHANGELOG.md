@@ -29,6 +29,20 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
   copy, the smart-wake honesty card, and the backup-validation error) now say Apple platforms only,
   everywhere the app ships (English plus all translations). Older What's-New entries that describe
   past Android releases are left as historical notes.
+- **Sleep history editor in Settings.** Every recorded night (not just last night) can now have its bed
+  and wake times corrected: Settings → Sleep history lists all sessions newest-first with an
+  Edited/Detected badge, and edits re-use the durable hero-editor path — stages are re-derived from raw,
+  `userEdited` protects the correction through the next sync.
+- **"Data synced up to" replaces the stale sync chip.** A strap that hands over thousands of rows then
+  times out mid-offload never stamped "History synced", so Today/Live/MenuBar chips stayed frozen. The
+  chips now show a data frontier — the newest banked HR sample older than a 90-second live-HR buffer —
+  updated on every productive backfill, so partial syncs move it honestly. Live streaming HR is never
+  shown as synced data.
+- **Recompute metrics for edited nights.** Correcting a night re-staged its stages but left that day's
+  vitals (resting HR, HRV/SDNN, respiratory rate, skin temperature) from the original detection. A
+  button atop Sleep history re-derives them with the same engines as the nightly analysis over the
+  edited window and force-pushes the result to Apple Health immediately (30-day write window). Health's
+  vitals for an edited night's day now prefer the recomputed row over an imported WHOOP-export daily.
 
 ---
 

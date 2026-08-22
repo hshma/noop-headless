@@ -464,14 +464,15 @@ Re-uses the existing durable `SleepTimeEditor` (`SleepView` hero pencil, `Reposi
 ### 3.21 Data frontier “Data synced up to” (fork — fixes `lastSyncedAt` never moving)
 `lastSyncedAt` is wall time of the last `HISTORY_COMPLETE`; a 4.0 that hands over 17 k rows then times out (`reason == "timeout"` with `rows>0`, `#1466` — now “idle-timeout after rows=…” not “stalled”) never stamps it, so the Today/Live/MenuBar chips stayed stale through partial syncs. New frontier:
 - `WhoopStore.Reads.latestHRSampleTs(deviceId:beforeTs:)` + `Collector.latestHRSampleTs(beforeTs:)` — `MAX(ts) WHERE ts < before` over `hrSample`+`ppgHrSample` (keeps `MIN/MAX` index optimization) to exclude live `0x2A37` HR.
-- `Repository.latestSyncedHRTimestamp(excluding 90s)` — union over `importedReadIds` (`now-90`), fallback to full frontier.
+- `Repository.latestSyncedHRTimestamp(excluding 90s)` — strict-bound MAX over `importedReadIds` (`ts < now-90`). **No unfiltered fallback**: nil means nothing is banked past the live buffer, and falling back would leak live HR into "data synced up to".
 - `LiveState.lastSyncedDataTs: Int?` (`UserDefaults lastSyncedDataTs`, restored in both `BLEManager` inits) — updated on *every* productive backfill (`persistedSensorRows` → `Task { collector.latestHRSampleTs(beforeTs: now-90) }`) and on launch / `refreshAfterCompletedBackfill` via `AppModel.refreshSyncedDataFrontier()` (which `AppModel` now calls on `init` and before `repo.refresh`).
 - Every surface that showed `lastSyncedAt` now prefers the frontier: `TodayView.StrapSyncRow` → “Data synced up to {relativeAgo(ts)}”, `RecordingState.dataSynced`, `SyncChipState`, `HealthView`, `LiquidTodayView`, `MenuBarContent`, `HeadlessTabViews.strapSyncLine` (adds “(data)”), `LiveView` History tile. Live HR streaming in the last 90 s is intentionally hidden — historical `hrSample` frontier advances only when the strap’s history lands.
 
 ### 3.22 Recompute edited-night vitals on demand (fork)
 Sleep edits re-staged stages (`restageFromRaw`/`SleepWindowReclip`) and fixed `sleepEditedDaily` totals, but `DailyMetric` vitals (`restingHr` 5-min floor for recovery, `avgHrv`/`avgSdnn` weighted, `respRate` median, `skinMean` wear-gated) stayed from the original detected window. New on-demand path (no new math, re-uses the fork’s engines):
 - `IntelligenceEngine.recomputeMetricsForEditedNights()` — groups `userEdited` `CachedSleepSession` by wake-day (`AnalyticsEngine.dayString(endTs)`), loads that day’s `DailyMetric` + detected sessions, resolves HR owner (`readOwnerByDay` or `activeDeviceId`), fetches HR/RR/skin in `[minEffectiveStart-1h, maxEnd+1h]` and per-session `SessionRestingHR`/`sessionAvgHRV`/`sessionHrvWindows` (deep vs whole via `hrvWindow`), `sdnnIndex`, `respRateFromRR` (median), `wornNightlySkinTempC` (family `forRegistryDevice` + per-device `Whoop4SkinTemp.deviceAnchorRaw` for `.whoop4`). Rebuilds `DailyMetric` via `withVitals` and `skin_temp_mean` `MetricPoint`, upserts under `deviceId + "-noop"` then `repo.refresh()`. Exposed `SleepStager.*`/`HRVAnalyzer.median`/`sdnnIndex`/`AnalyticsEngine.wornNightlySkinTempC` as `public` without changing formulas.
-- UI: `SleepHistorySettingsView` (both macOS `ScreenScaffold/NoopCard` + iOS `List`) top card “Recompute metrics for edited nights” (`arrow.triangle.2.circlepath`) → `await intelligence.recomputeMetricsForEditedNights()` → `healthForceWriteBack` (`forceWriteBackAfterNewData` bypassing 30 s throttle) so Health’s next 14-day `writeVitals` (still `wake-30m`, `AppleStyleRestingHR` for Health RHR) lands the new `avgSdnn ?? avgHrv`/`respRate`/`skinMean` immediately.
+- UI: `SleepHistorySettingsView` (both macOS `ScreenScaffold/NoopCard` + iOS `List`) top card “Recompute metrics for edited nights” (`arrow.triangle.2.circlepath`) → `await intelligence.recomputeMetricsForEditedNights()` (returns a `RecomputeReport`: `editedDays` / `daysRecomputed`, surfaced honestly — “no edited nights”, “no usable data”, or the recomputed count; macOS never claims a Health push) → `healthForceWriteBack` (`forceWriteBackAfterNewData` bypassing 30 s throttle, `days: 30`, force propagated through `finishHealthPass`/`writeBackPendingForce`) so Health’s next `writeVitals` (still `wake-30m`, `AppleStyleRestingHR` for Health RHR) lands the new `avgSdnn ?? avgHrv`/`respRate`/`skinMean` immediately.
+- **Merge-guard — edited-day precedence in `writeVitals`:** the dailies union is normally *imported overrides computed*, but a day holding a `userEdited` session keeps its COMPUTED row (that row is what this recompute wrote); without this the imported CSV daily would silently discard the correction at Health-write time. Same rule as the `sleepsByStart` userEdited preference; both must survive a merge.
 
 ---
 
@@ -494,7 +495,8 @@ writing).
    (no echo-backs).
 4. **Nightly vitals** — `writeVitals` (`~796`): one instantaneous sample per day (`wake − 30 min`
    where the day has a sleep session; **noon only when the day has no detected wake/sleep**), from
-   computed (`-noop`) dailies union imported (`noopDeviceId`) rows (imported override):
+   computed (`-noop`) dailies union imported (`noopDeviceId`) rows — **imported override, except a day
+   holding a `userEdited` session keeps its computed row** (§3.22 recompute guard):
    - `.restingHeartRate` (bpm) — the **Apple-Watch-style** value (`AppleStyleRestingHR`, §3.17),
      not NOOP's nightly 5-min floor
    - `.heartRateVariabilitySDNN` — genuine SDNN (`avgSdnn`) when present, RMSSD `avgHrv` fallback
@@ -663,6 +665,8 @@ Watch for upstream having refactored `nextSmartAlarmDate`, the backup-notificati
       `requestPendingShareTypesIfNeeded()` (auth asks BEFORE the backfill gate), and the
       `writeStepDerivedActiveEnergy` gap-fill — and that upstream didn't re-introduce a stale
       `.sharingDenied`-counting write-permission gate or a bare `queryAuthorizationStatus`-driven button.
+      Also confirm BOTH `userEdited`-precedence guards survived: `sleepsByStart` and the `writeVitals`
+      edited-day dailies exception (§3.22) — upstream's unconditional imported-override must not return.
     - **Add-device wizard (§3.14)**: confirm `AddDeviceWizard.typeStep` still exposes WHOOP 4.0 +
       WHOOP 5.0/MG ONLY. Upstream re-introducing the HR-strap / FTMS-gym / experimental-band rows
       violates the fork's WHOOP-only scope; the backing enum cases may stay, only the list must shrink.
