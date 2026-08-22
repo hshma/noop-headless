@@ -771,6 +771,8 @@ struct TodayView: View {
     /// DOES observe `live` calls this. Past days aren't "recording", so it's nil off offset 0.
     static func recordingState(live: LiveState, selectedDayOffset: Int) -> RecordingState? {
         guard selectedDayOffset == 0 else { return nil }
+        // #580, a connected WHOOP 5/MG streaming live HR but offloading no history reads "Connected,         // history sync is experimental on 5.0" rather than a WHOOP-4-style "not recording"/sync-error.
+        // BLEManager only flips this true while connected + streaming, so it overrides the honest mapper.
         if live.connected && live.historySyncExperimental { return .historyExperimental }
         return RecordingState.resolve(connected: live.connected,
                                      heartRate: live.heartRate,

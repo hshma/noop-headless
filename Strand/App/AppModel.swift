@@ -575,7 +575,9 @@ final class AppModel: ObservableObject {
     /// A closure rather than a direct reference because `HealthKitBridge` owns iOS-only HealthKit state
     /// while this type is shared with macOS, and the bridge is a `@StateObject` the app scene owns.
     var healthWriteBack: (() async -> Void)?
-    var healthForceWriteBack: (() async -> Void)?
+    /// Force variant (§3.22 recompute): bypasses the 30 s foreground throttle and reports whether the
+    /// pass completed (`false` = store/error failure), so the caller can surface an honest outcome.
+    var healthForceWriteBack: (() async -> Bool)?
     #endif
 
     func refreshSyncedDataFrontier() async {

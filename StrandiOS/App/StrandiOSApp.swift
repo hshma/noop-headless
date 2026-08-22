@@ -47,7 +47,7 @@ struct StrandiOSApp: App {
         // synced on open only reached Health at the next launch. Weak so the scene owns the bridge's
         // lifetime; the bridge no-ops unless Health was authorized.
         model.healthWriteBack = { [weak bridge] in await bridge?.writeBackAfterNewData() }
-        model.healthForceWriteBack = { [weak bridge] in _ = await bridge?.forceWriteBackAfterNewData() }
+        model.healthForceWriteBack = { [weak bridge] in await bridge?.forceWriteBackAfterNewData() ?? true }
         // #1278: the Apple Health gate needs the strap's offload state, which the bridge never holds.
         // Read it through the model so `sync` / `writeBackAfterNewData` can defer while the band is
         // mid-backfill (the scenePhase block kicks the offload and syncs Health in parallel).

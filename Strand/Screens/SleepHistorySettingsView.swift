@@ -21,6 +21,26 @@ struct SleepHistorySettingsView: View {
         sessions.sorted { $0.startTs > $1.startTs }
     }
 
+    /// Stable per-row identity: two distinct fragments can share a `startTs` (different ends survive
+    /// `allSleepSessions`' dedup), so the ForEach key must span both bounds.
+    private var rows: [SleepHistoryRow] {
+        sortedSessions.map { SleepHistoryRow(id: "\($0.startTs)-\($0.endTs)", session: $0) }
+    }
+
+    private struct SleepHistoryRow: Identifiable {
+        let id: String
+        let session: CachedSleepSession
+    }
+
+    /// The recompute card's blurb. Only iOS has an Apple Health surface to mention.
+    private var recomputeBlurb: LocalizedStringKey {
+        #if os(iOS)
+        "Re-derives stages, HRV, resting HR, respiratory rate and skin temperature for any night you corrected, using the same engines as the nightly analysis. Results sync to HealthKit on the next Health sync."
+        #else
+        "Re-derives stages, HRV, resting HR, respiratory rate and skin temperature for any night you corrected, using the same engines as the nightly analysis."
+        #endif
+    }
+
     var body: some View {
         ScreenScaffold(title: "Sleep history",
                        subtitle: "Adjust bed and wake times for any recorded night. Edits are re-staged from raw and survive the next sync.") {
@@ -43,7 +63,7 @@ struct SleepHistorySettingsView: View {
                                 Text("Recompute metrics for edited nights")
                                     .font(StrandFont.subhead.weight(.semibold))
                                     .foregroundStyle(StrandPalette.textPrimary)
-                                Text("Re-derives stages, HRV, resting HR, respiratory rate and skin temperature for any night you corrected, using the same engines as the nightly analysis. Results sync to HealthKit on the next Health sync.")
+                                Text(recomputeBlurb)
                                     .font(StrandFont.caption)
                                     .foregroundStyle(StrandPalette.textSecondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -51,12 +71,24 @@ struct SleepHistorySettingsView: View {
                                     recomputing = true
                                     recomputeFeedback = nil
                                     Task {
-                                        await intelligence.recomputeMetricsForEditedNights()
+                                        let report = await intelligence.recomputeMetricsForEditedNights()
                                         #if os(iOS)
-                                        await model.healthForceWriteBack?()
+                                        let pushed = await model.healthForceWriteBack?() ?? false
                                         #endif
                                         recomputing = false
-                                        recomputeFeedback = "Metrics recomputed and pushed to Health."
+                                        if report.editedDays == 0 {
+                                            recomputeFeedback = String(localized: "No edited nights to recompute.")
+                                        } else if report.daysRecomputed == 0 {
+                                            recomputeFeedback = String(localized: "Edited nights found, but no usable data under them to re-derive vitals from.")
+                                        } else {
+                                            #if os(iOS)
+                                            recomputeFeedback = pushed
+                                                ? String(localized: "Metrics recomputed for \(report.daysRecomputed) edited nights and pushed to Health.")
+                                                : String(localized: "Metrics recomputed, but the Health write failed.")
+                                            #else
+                                            recomputeFeedback = String(localized: "Metrics recomputed for \(report.daysRecomputed) edited nights.")
+                                            #endif
+                                        }
                                         sessions = await repo.allSleepSessions()
                                         try? await Task.sleep(nanoseconds: 3_000_000_000)
                                         recomputeFeedback = nil
@@ -78,8 +110,8 @@ struct SleepHistorySettingsView: View {
                                 }
                             }
                         }
-                        ForEach(sortedSessions, id: \.startTs) { session in
-                            sleepRow(session)
+                        ForEach(rows) { row in
+                            sleepRow(row.session)
                         }
                     }
                 }

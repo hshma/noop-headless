@@ -2498,16 +2498,27 @@ final class IntelligenceEngine: ObservableObject {
         return (newDaily, nightlySkinRecomputed ?? nightlySkin)
     }
 
-    func recomputeMetricsForEditedNights() async {
-        guard let store = await repo.storeHandle() else { return }
+    /// What one `recomputeMetricsForEditedNights` pass actually did, so the UI can report it honestly
+    /// instead of a blanket success. `editedDays` counts distinct wake-days holding userEdited sessions
+    /// (0 = nothing to do); `daysRecomputed` counts days whose vitals were actually re-derived AND
+    /// persisted (a day with no usable raw HR/RR/skin under it re-derives nothing and is not counted).
+    struct RecomputeReport: Equatable {
+        var editedDays = 0
+        var daysRecomputed = 0
+    }
+
+    func recomputeMetricsForEditedNights() async -> RecomputeReport {
+        var report = RecomputeReport()
+        guard let store = await repo.storeHandle() else { return report }
         let computedId = deviceId + "-noop"
         let editedRows = (try? await store.sleepSessions(deviceId: computedId, from: 0, to: Int(Date().timeIntervalSince1970), limit: 4000))?.filter { $0.userEdited } ?? []
-        guard !editedRows.isEmpty else { return }
+        guard !editedRows.isEmpty else { return report }
         var byDay: [String: [CachedSleepSession]] = [:]
         for row in editedRows {
             let day = AnalyticsEngine.dayString(row.endTs, offsetSec: TimeZone.current.secondsFromGMT())
             byDay[day, default: []].append(row)
         }
+        report.editedDays = byDay.count
         let deepWindow = UserDefaults.standard.string(forKey: UnitPrefs.hrvWindowKey) == HrvWindow.deep.rawValue
         for (day, rows) in byDay {
             let baseDaily: DailyMetric
@@ -2526,9 +2537,11 @@ final class IntelligenceEngine: ObservableObject {
                 if let skin = recomputed.nightlySkin {
                     _ = try? await store.upsertMetricSeries([MetricPoint(day: day, key: "skin_temp_mean", value: skin)], deviceId: computedId)
                 }
+                report.daysRecomputed += 1
             }
         }
-        await repo.refresh()
+        if report.daysRecomputed > 0 { await repo.refresh() }
+        return report
     }
 
     /// The user's habitual midsleep (local time-of-day seconds), or nil under `habitualMinDays` of
