@@ -360,6 +360,23 @@ final class AppModel: ObservableObject {
             }
             .store(in: &hrCancellables)
 
+        // Data frontier on EVERY backfill end — not only exits that persisted new rows. A caught-up
+        // strap (nothing new to offload) still ends its connect with live-HR rows banked under the
+        // ACTIVE id, so the frontier must re-read store truth there too; gating on persistedSensorRows
+        // froze the chip at a stale key until something new happened to land. The false-edge debounced
+        // 2 s mirrors the lastSyncedAt coalescing above and covers complete, timeout and idle-watchdog
+        // exits alike. The INITIAL false emission deliberately fires too: it lands ~2 s after launch,
+        // by which point the read spine has adopted the registry's active id — repairing the init-time
+        // race where this ran against canonical-only ids and persisted a too-old frontier.
+        live.$backfilling
+            .removeDuplicates()
+            .filter { !$0 }
+            .debounce(for: .seconds(2), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in
+                Task { [weak self] in await self?.refreshSyncedDataFrontier() }
+            }
+            .store(in: &hrCancellables)
+
         Task { [weak self] in await self?.refreshSyncedDataFrontier() }
 
         moments = (UserDefaults.standard.array(forKey: "moments") as? [Double] ?? [])
@@ -567,6 +584,9 @@ final class AppModel: ObservableObject {
         live.append(log: "Read spine re-pointed to active device after registry change (#814).")
         await repo.refresh()
         await intelligence.analyzeRecent()
+        // The frontier union is keyed on the ACTIVE id; re-read it now that the spine moved, or a
+        // launch-time refresh that raced this adoption keeps a canonical-only (too-old) frontier.
+        await refreshSyncedDataFrontier()
     }
 
     #if os(iOS)

@@ -2257,26 +2257,9 @@ public final class BLEManager: NSObject, ObservableObject {
         let persistedSensorRows = (backfiller?.sessionRowsPersisted ?? 0) > 0
         if persistedSensorRows { consecutiveEmptyOffloads = 0 }
         else if consecutiveAutoContinues == 0 { consecutiveEmptyOffloads += 1 }
-        if persistedSensorRows {
-            let c = collector
-            Task { @MainActor in
-                // Filtered frontier only (live buffer excluded). No unfiltered fallback: a nil here
-                // means nothing is banked past the live window yet, and showing a live-HR ts as
-                // "data synced up to" would be exactly the dishonesty this chip exists to avoid.
-                let before = Int(Date().timeIntervalSince1970) - 90
-                var ts: Int?
-                if let c { ts = await c.latestHRSampleTs(beforeTs: before) }
-                if let ts {
-                    let stored = (UserDefaults.standard.object(forKey: "lastSyncedDataTs") as? Int)
-                        ?? ((UserDefaults.standard.object(forKey: "lastSyncedDataTs") as? Double).map(Int.init))
-                    // Monotonic persist, mirroring refreshSyncedDataFrontier: never regress the key.
-                    if ts >= (stored ?? Int.min) {
-                        state.lastSyncedDataTs = ts
-                        UserDefaults.standard.set(ts, forKey: "lastSyncedDataTs")
-                    }
-                }
-            }
-        }
+        // Frontier refresh on backfill end lives in AppModel (live.$backfilling false-edge): the union
+        // over active+canonical ids lives there, and it must also fire for exits that banked nothing
+        // new, which is exactly when this counter stays zero.
         if reason == "HISTORY_COMPLETE" {
             state.lastSyncedAt = Date().timeIntervalSince1970
             // #77 / #91: a sync that COMPLETED but discarded records must not read as a clean
