@@ -69738,6 +69738,9 @@
         }
       }
     },
+    "Edited nights found, but no usable data under them to re-derive vitals from." : {
+
+    },
     "Effect size" : {
       "localizations" : {
         "de" : {
@@ -110894,6 +110897,12 @@
         }
       }
     },
+    "Metrics recomputed for %lld edited nights and pushed to Health." : {
+
+    },
+    "Metrics recomputed, but the Health write failed." : {
+
+    },
     "mg" : {
       "localizations" : {
         "de" : {
@@ -117856,6 +117865,9 @@
           }
         }
       }
+    },
+    "No edited nights to recompute." : {
+
     },
     "no estimate yet" : {
       "localizations" : {
