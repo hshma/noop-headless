@@ -27,7 +27,12 @@ final class HealthKitBridge: ObservableObject {
     }
 
     @Published private(set) var auth: AuthState = .unknown
+    /// Wall clock of the last COMPLETED outbound pass. Restored from `lastSyncPersistKey` so the
+    /// Sync card shows an accurate, persistent "Last synced" instead of "Never" until this
+    /// session's first sync. Stamped at the `writeBack` success funnel (all callers).
     @Published private(set) var lastSync: Date?
+    /// Persists `lastSync` across launches.
+    private static let lastSyncPersistKey = "hkLastSyncAt.v1"
     @Published private(set) var syncing = false
     /// True when the bridge is authorized but not every write type is share-authorized (#1278). The
     /// permission sheet only auto-appears for types a user has never answered, so a legacy grant may
@@ -90,6 +95,10 @@ final class HealthKitBridge: ObservableObject {
         } else if !HealthKitBridge.hasHealthKitEntitlement {
             auth = .entitlementMissing
         }
+        // Cold-start restore: the last pass may have been yesterday (or from a background write-back),
+        // so the card must open on the persisted truth, never "Never".
+        let stored = UserDefaults.standard.object(forKey: Self.lastSyncPersistKey) as? TimeInterval
+        if let stored { lastSync = Date(timeIntervalSince1970: stored) }
     }
 
     // MARK: - Types
@@ -701,7 +710,6 @@ final class HealthKitBridge: ObservableObject {
                 }
             }
             try await writeBack(whoopStore: store)
-            lastSync = Date()
             lastError = nil
             return true
         } catch {
@@ -893,6 +901,12 @@ final class HealthKitBridge: ObservableObject {
         // Advance the throttle on a completed flush only: a nil store above or a failed write must not
         // lock out the next retry of stale data for 30 s.
         lastWriteBackAt = Date()
+        // Single success funnel for every outbound pass (`sync`, the auto write-back, the §3.22 force
+        // write): stamp AND persist here so "Last synced" reflects all completed passes and survives
+        // relaunch. A throttled skip returns earlier and never stamps.
+        let completed = Date()
+        lastSync = completed
+        UserDefaults.standard.set(completed.timeIntervalSince1970, forKey: Self.lastSyncPersistKey)
     }
 
     /// The nightly vitals write (the original write-back), stamped 30 minutes BEFORE the day's wake

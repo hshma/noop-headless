@@ -37,7 +37,9 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
   times out mid-offload never stamped "History synced", so Today/Live/MenuBar chips stayed frozen. The
   chips now show a data frontier — the newest banked HR sample older than a 90-second live-HR buffer —
   updated on every productive backfill, so partial syncs move it honestly. Live streaming HR is never
-  shown as synced data.
+  shown as synced data, and both sync-page stamps (strap frontier and Apple Health "Last synced") are
+  persisted across launches: Health's stamp now also moves on automatic background write-backs, and
+  the frontier survives sessions where rows landed via import rather than an offload.
 - **Recompute metrics for edited nights.** Correcting a night re-staged its stages but left that day's
   vitals (resting HR, HRV/SDNN, respiratory rate, skin temperature) from the original detection. A
   button atop Sleep history re-derives them with the same engines as the nightly analysis over the

@@ -465,7 +465,7 @@ Re-uses the existing durable `SleepTimeEditor` (`SleepView` hero pencil, `Reposi
 `lastSyncedAt` is wall time of the last `HISTORY_COMPLETE`; a 4.0 that hands over 17 k rows then times out (`reason == "timeout"` with `rows>0`, `#1466` — now “idle-timeout after rows=…” not “stalled”) never stamps it, so the Today/Live/MenuBar chips stayed stale through partial syncs. New frontier:
 - `WhoopStore.Reads.latestHRSampleTs(deviceId:beforeTs:)` + `Collector.latestHRSampleTs(beforeTs:)` — `MAX(ts) WHERE ts < before` over `hrSample`+`ppgHrSample` (keeps `MIN/MAX` index optimization) to exclude live `0x2A37` HR.
 - `Repository.latestSyncedHRTimestamp(excluding 90s)` — strict-bound MAX over `importedReadIds` (`ts < now-90`). **No unfiltered fallback**: nil means nothing is banked past the live buffer, and falling back would leak live HR into "data synced up to".
-- `LiveState.lastSyncedDataTs: Int?` (`UserDefaults lastSyncedDataTs`, restored in both `BLEManager` inits) — updated on *every* productive backfill (`persistedSensorRows` → `Task { collector.latestHRSampleTs(beforeTs: now-90) }`) and on launch / `refreshAfterCompletedBackfill` via `AppModel.refreshSyncedDataFrontier()` (which `AppModel` now calls on `init` and before `repo.refresh`).
+- `LiveState.lastSyncedDataTs: Int?` (`UserDefaults lastSyncedDataTs`, restored in both `BLEManager` inits) — updated on *every* productive backfill (`persistedSensorRows` → `Task { collector.latestHRSampleTs(beforeTs: now-90) }`, monotonic) and on launch / `refreshAfterCompletedBackfill` via `AppModel.refreshSyncedDataFrontier()`, which also **persists the recompute (monotonic)** so frontiers advanced without a backfill exit (imports) survive the session.
 - Every surface that showed `lastSyncedAt` now prefers the frontier: `TodayView.StrapSyncRow` → “Data synced up to {relativeAgo(ts)}”, `RecordingState.dataSynced`, `SyncChipState`, `HealthView`, `LiquidTodayView`, `MenuBarContent`, `HeadlessTabViews.strapSyncLine` (adds “(data)”), `LiveView` History tile. Live HR streaming in the last 90 s is intentionally hidden — historical `hrSample` frontier advances only when the strap’s history lands.
 
 ### 3.22 Recompute edited-night vitals on demand (fork)
@@ -539,7 +539,10 @@ foreground 30 s write throttle:
 
 Each write covers the **last 14 days** (`writeBack(whoopStore:days:14)`) with delete-then-write dedup
 scoped to `HKSource.default()` via `HKMetadataKeyExternalUUID`: vitals per-day, sleep per-fragment,
-workouts per `startTs:sport`, step-derived energy per-day; HR only rewrites its 48 h window.
+workouts per `startTs:sport`, step-derived energy per-day; HR only rewrites its 48 h window. The Sync
+card's "Last synced" stamps + persists (`hkLastSyncAt.v1`) at the `writeBack` SUCCESS funnel — the one
+choke point all three callers share — and is restored in the bridge init, so it survives relaunch and
+reflects auto/force passes too (a throttled skip never stamps).
 
 ### Known diagnostic finding (do not "fix" casually)
 - **Oxygen saturation never appears in Health for a strap-only user — by design.** On-device scored

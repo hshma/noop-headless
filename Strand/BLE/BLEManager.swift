@@ -2267,8 +2267,13 @@ public final class BLEManager: NSObject, ObservableObject {
                 var ts: Int?
                 if let c { ts = await c.latestHRSampleTs(beforeTs: before) }
                 if let ts {
-                    state.lastSyncedDataTs = ts
-                    UserDefaults.standard.set(ts, forKey: "lastSyncedDataTs")
+                    let stored = (UserDefaults.standard.object(forKey: "lastSyncedDataTs") as? Int)
+                        ?? ((UserDefaults.standard.object(forKey: "lastSyncedDataTs") as? Double).map(Int.init))
+                    // Monotonic persist, mirroring refreshSyncedDataFrontier: never regress the key.
+                    if ts >= (stored ?? Int.min) {
+                        state.lastSyncedDataTs = ts
+                        UserDefaults.standard.set(ts, forKey: "lastSyncedDataTs")
+                    }
                 }
             }
         }

@@ -580,9 +580,17 @@ final class AppModel: ObservableObject {
     var healthForceWriteBack: (() async -> Bool)?
     #endif
 
+    /// Recompute the data frontier from the store and surface it. Also persists it (monotonic — only
+    /// advances) so a cold start restores an accurate frontier: rows can land WITHOUT a backfill exit
+    /// (CSV / Apple Health imports), and a launch-time recompute must survive that session ending.
     func refreshSyncedDataFrontier() async {
-        if let ts = await repo.latestSyncedHRTimestamp() {
-            await MainActor.run { self.live.lastSyncedDataTs = ts }
+        guard let ts = await repo.latestSyncedHRTimestamp() else { return }
+        await MainActor.run {
+            self.live.lastSyncedDataTs = ts
+            let d = UserDefaults.standard
+            let stored = (d.object(forKey: "lastSyncedDataTs") as? Int)
+                ?? ((d.object(forKey: "lastSyncedDataTs") as? Double).map(Int.init))
+            if ts >= (stored ?? Int.min) { d.set(ts, forKey: "lastSyncedDataTs") }
         }
     }
 
