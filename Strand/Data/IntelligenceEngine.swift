@@ -466,6 +466,63 @@ final class IntelligenceEngine: ObservableObject {
     /// Compute on-device scores for each of the last `maxDays` that actually has raw HR data.
     /// Personal baselines (HRV / resting HR) are folded from the imported history, so even the first
     /// live night can be scored against your norm.
+    /// Throttle for the watermark-gate orphan probe: at most one forced heal per 10 minutes, so a
+    /// pathological store can never spin full passes on every idle tick.
+    private var lastOrphanHealAt: Date?
+
+    /// True when a recent COMPUTED daily carries sleep totals while NO stored session covers its
+    /// wake-day and no edit/dismissal explains the absence — the orphaned-daily state a pass killed
+    /// between its two write phases leaves behind (2026-08-22: scored daily + skin mean banked, zero
+    /// sleepSession rows, Apple Health got no sleep, vitals fell back to the noon stamp). Cheap:
+    /// indexed reads over ≤3 days of dailies / ≤2 days of sessions. Days whose totals legitimately come
+    /// from an IMPORT are excluded by scanning every namespace that can own a session row.
+    private func hasOrphanedSleepDaily(store: WhoopStore) async -> Bool {
+        let tz = TimeZone.current.secondsFromGMT()
+        let now = Int(Date().timeIntervalSince1970)
+        let computedId = deviceId + "-noop"
+        let fromDay = AnalyticsEngine.dayString(Int(Date(timeIntervalSince1970: TimeInterval(now - 3 * 86_400)).timeIntervalSince1970), offsetSec: tz)
+        let toDay = AnalyticsEngine.dayString(now, offsetSec: tz)
+        guard let dailies = try? await store.dailyMetrics(deviceId: computedId, from: fromDay, to: toDay),
+              dailies.contains(where: { ($0.totalSleepMin ?? 0) > 1 }) else { return false }
+        var endDays = Set<String>()
+        for id in [computedId, deviceId, Repository.whoopSource] + Repository.wearableImportSources + [Repository.appleHealthSource] {
+            let rows = (try? await store.sleepSessions(deviceId: id, from: now - 6 * 86_400, to: now, limit: 400)) ?? []
+            for r in rows { endDays.insert(AnalyticsEngine.dayString(r.endTs, offsetSec: tz)) }
+        }
+        // Days whose missing session is EXPLAINED must not force passes: an EDITED night ends there
+        // (its stored row IS the session), or a dismissed span overlaps the day's plausible night
+        // window (onset can precede midnight, wake runs past noon).
+        let editedEndDays = Set(((try? await store.sleepSessions(deviceId: computedId, from: now - 6 * 86_400,
+                                                                  to: now, limit: 200)) ?? [])
+            .filter { $0.userEdited }
+            .map { AnalyticsEngine.dayString($0.endTs, offsetSec: tz) })
+        let dismissed = repo.dismissedSleepWindows()
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        df.timeZone = TimeZone.current
+        for d in dailies where (d.totalSleepMin ?? 0) > 1 {
+            if endDays.contains(d.day) { continue }          // a stored session covers this wake-day
+            if editedEndDays.contains(d.day) { continue }    // the day's night lives as a stored edit
+            if let dayStart = df.date(from: d.day).map({ Int($0.timeIntervalSince1970) }),
+               dismissed.contains(where: { w in w.start < dayStart + 36 * 3_600 && w.end > dayStart - 16 * 3_600 }) {
+                continue                                     // suppressed by a delete tombstone — honest absence
+            }
+            return true
+        }
+        return false
+    }
+
+    /// Gate wrapper around `hasOrphanedSleepDaily`: throttled, and emits the strap-log line that says
+    /// WHY a skipped pass is being forced.
+    private func shouldForceForOrphanedSleep(store: WhoopStore) async -> Bool {
+        if let last = lastOrphanHealAt, Date().timeIntervalSince(last) < 600 { return false }
+        guard await hasOrphanedSleepDaily(store: store) else { return false }
+        lastOrphanHealAt = Date()
+        diagnosticSink?("sleep-heal: scored day(s) carry sleep totals with NO stored session — forcing "
+            + "one healing pass", nil)
+        return true
+    }
+
     func analyzeRecent(maxDays: Int = 21, force: Bool = true, skipIfUnchanged: Bool = false) async {
         // #899-A: a concurrent pass already holds the lock. A NON-forced idle tick is safe to drop (the
         // in-flight pass already covers the same window). But a FORCED call is a real update path (a
@@ -497,7 +554,15 @@ final class IntelligenceEngine: ObservableObject {
             .map { "\($0.count):\($0.maxTs)" } ?? ""
         if !force, !wmKey.isEmpty,
            UserDefaults.standard.string(forKey: Self.analyzeWatermarkKey) == wmKey {
-            return
+            // Sleep-heal escape: raw unchanged is NOT proof the last pass succeeded — one killed between
+            // banking sessions and writing dailies leaves a scored day whose sessions are gone, and every
+            // later tick would keep skipping because the fingerprint never moves again. Probe for that
+            // state (throttled); when found, fall through into ONE healing pass instead of skipping.
+            if await shouldForceForOrphanedSleep(store: store) {
+                diagnosticSink?("re-score: idle tick forced past watermark — orphaned sleep day", nil)
+            } else {
+                return
+            }
         }
         // #1196/#1146: a FORCED post-offload pass can opt into the same fingerprint gate. An empty/duplicate
         // offload (fingerprint already == the watermark the last successful run advanced) has no new HR to
@@ -509,8 +574,12 @@ final class IntelligenceEngine: ObservableObject {
         // fingerprint — always runs. Twin of the Android WhoopBleClient post-offload `newData` gate.
         if force, skipIfUnchanged, !wmKey.isEmpty,
            UserDefaults.standard.string(forKey: Self.analyzeWatermarkKey) == wmKey {
-            diagnosticSink?("re-score: trigger=post-offload newData=no — skipped (nothing changed since last run)", nil)
-            return
+            if await shouldForceForOrphanedSleep(store: store) {
+                diagnosticSink?("re-score: post-offload newData=no but forced — orphaned sleep day", nil)
+            } else {
+                diagnosticSink?("re-score: trigger=post-offload newData=no — skipped (nothing changed since last run)", nil)
+                return
+            }
         }
         // Attribute a FORCED re-score. A completed offload / edit / recalibrate always re-scores
         // (force: true) past the gate above, so an empty/duplicate offload — nothing changed since the last
@@ -1714,6 +1783,69 @@ final class IntelligenceEngine: ObservableObject {
             }
         }
 
+        // ── Bank detected sleep sessions BEFORE the daily scores ───────────────────────────────────
+        // ORDER CONTRACT: sessions must hit sleepSession BEFORE persistComputedScores writes the
+        // dailies/metric points. A pass killed between the two write phases otherwise leaves exactly the
+        // orphaned state this fork hit on 2026-08-22 — a scored daily (476 min) + skin mean with NO
+        // stored session, so Apple Health got no sleep and vitals fell back to the noon stamp — and the
+        // watermark gate then skipped every later re-score because raw HR never changed again. The skip
+        // gates below also probe for that state so it self-heals.
+        //
+        // Drop any freshly-detected session that overlaps a night the user has already hand-corrected.
+        // A detected onset can drift second-to-second as more raw data arrives, so without this the
+        // re-detected night would upsert as a SECOND row beside the edited one (different startTs ⇒ no
+        // ON CONFLICT match), and mergeDay would DOUBLE-COUNT both into an inflated time-in-bed. The
+        // edited row is already stored (preserved by the upsert guard), so we simply don't re-insert its
+        // detected twin. Sleep has no delete-reinsert pass (unlike dailyMetric/workout), so this is the
+        // idempotency guard for the edited case. (#318)
+        let editedWindows = editedRows.map { (start: $0.effectiveStartTs, end: $0.endTs) }
+        // #68: also drop any re-detected night the user has DELETED , a dismissedSleep tombstone keeps it
+        // from regenerating, mirroring the dismissed-WORKOUT guard above. Overlap (not exact startTs)
+        // because a re-detected onset drifts as more raw data arrives. (Android twin: dismissedWindows.)
+        let dismissedWindows = repo.dismissedSleepWindows()
+        let skipWindows = editedWindows + dismissedWindows
+        let cachedSleepKept = cachedSleep.filter { s in
+            !skipWindows.contains { s.startTs < $0.end && $0.start < s.endTs }   // time-overlap test
+        }
+        if cachedSleepKept.count < cachedSleep.count {
+            diagnosticSink?("sleep-bank(#318/#68): suppressed \(cachedSleep.count - cachedSleepKept.count) "
+                + "re-detected session(s) overlapping an edited/dismissed night", nil)
+        }
+        if !cachedSleepKept.isEmpty {
+            _ = try? await store.upsertSleepSessions(cachedSleepKept, deviceId: computedId)
+            diagnosticSink?("sleep-bank: banked \(cachedSleepKept.count) session(s) under \(computedId)", nil)
+        }
+        // ── Persist per-epoch motion (H8) beside each kept session's stagesJSON ──────────────────────────
+        // The sleepSession rows exist now (just upserted), so the targeted motion UPDATE lands. Persist ONLY
+        // for the sessions actually kept (not edited/dismissed), keyed by the detected start `analyzeDay`
+        // returned. A session whose gravity wouldn't grid was omitted from the map and is left as NULL , an
+        // absent motion series stays absent, never a fabricated zero array.
+        let keptStarts = Set(cachedSleepKept.map { $0.startTs })
+        var motionByStart: [Int: [Double]] = [:]
+        for night in scoredNights {
+            for (start, motion) in night.sessionMotion where keptStarts.contains(start) {
+                motionByStart[start] = motion
+            }
+        }
+        for (start, motion) in motionByStart {
+            _ = try? await store.persistSessionMotion(deviceId: computedId, sessionStart: start, motionEpochs: motion)
+        }
+        // ── Persist per-epoch BAND sleep_state (#175) beside each kept session's stagesJSON ──────────────
+        // This is the source `sessionSleepStateJSON` lacked (v7.7.0 finding: the write path had no producer
+        // because the raw stream was dropped at extraction). Now analyzeDay grids the RAW `sleepStateSample`
+        // stream per session; persist it here so the NEXT pass's `bandSleepStateSamples` read (the H7 confirm)
+        // and the display can see the strap's OWN scored band. ONLY for kept (not edited/dismissed) sessions;
+        // a session with no band samples was omitted (no key) and stays NULL — an absent signal stays absent.
+        var sleepStateByStart: [Int: [Int]] = [:]
+        for night in scoredNights {
+            for (start, states) in night.sessionSleepState where keptStarts.contains(start) {
+                sleepStateByStart[start] = states
+            }
+        }
+        for (start, states) in sleepStateByStart {
+            _ = try? await store.persistSessionSleepState(deviceId: computedId, sessionStart: start, states: states)
+        }
+
         // Persist the computed scores under a dedicated "-noop" source so the WHOLE dashboard
         // (Today / Recovery / Strain / Sleep / Trends), not just this screen, reads them. The
         // Repository merges these UNDER any imported "my-whoop" rows, so a real WHOOP import
@@ -1940,53 +2072,6 @@ final class IntelligenceEngine: ObservableObject {
             }
         }
 
-        // Drop any freshly-detected session that overlaps a night the user has already hand-corrected.
-        // A detected onset can drift second-to-second as more raw data arrives, so without this the
-        // re-detected night would upsert as a SECOND row beside the edited one (different startTs ⇒ no
-        // ON CONFLICT match), and mergeDay would DOUBLE-COUNT both into an inflated time-in-bed. The
-        // edited row is already stored (preserved by the upsert guard), so we simply don't re-insert its
-        // detected twin. Sleep has no delete-reinsert pass (unlike dailyMetric/workout), so this is the
-        // idempotency guard for the edited case. (#318)
-        let editedWindows = editedRows.map { (start: $0.effectiveStartTs, end: $0.endTs) }
-        // #68: also drop any re-detected night the user has DELETED , a dismissedSleep tombstone keeps it
-        // from regenerating, mirroring the dismissed-WORKOUT guard above. Overlap (not exact startTs)
-        // because a re-detected onset drifts as more raw data arrives. (Android twin: dismissedWindows.)
-        let dismissedWindows = repo.dismissedSleepWindows()
-        let skipWindows = editedWindows + dismissedWindows
-        let cachedSleepKept = cachedSleep.filter { s in
-            !skipWindows.contains { s.startTs < $0.end && $0.start < s.endTs }   // time-overlap test
-        }
-        if !cachedSleepKept.isEmpty { _ = try? await store.upsertSleepSessions(cachedSleepKept, deviceId: computedId) }
-        // ── Persist per-epoch motion (H8) beside each kept session's stagesJSON ──────────────────────────
-        // The sleepSession rows exist now (just upserted), so the targeted motion UPDATE lands. Persist ONLY
-        // for the sessions actually kept (not edited/dismissed), keyed by the detected start `analyzeDay`
-        // returned. A session whose gravity wouldn't grid was omitted from the map and is left as NULL , an
-        // absent motion series stays absent, never a fabricated zero array.
-        let keptStarts = Set(cachedSleepKept.map { $0.startTs })
-        var motionByStart: [Int: [Double]] = [:]
-        for night in scoredNights {
-            for (start, motion) in night.sessionMotion where keptStarts.contains(start) {
-                motionByStart[start] = motion
-            }
-        }
-        for (start, motion) in motionByStart {
-            _ = try? await store.persistSessionMotion(deviceId: computedId, sessionStart: start, motionEpochs: motion)
-        }
-        // ── Persist per-epoch BAND sleep_state (#175) beside each kept session's stagesJSON ──────────────
-        // This is the source `sessionSleepStateJSON` lacked (v7.7.0 finding: the write path had no producer
-        // because the raw stream was dropped at extraction). Now analyzeDay grids the RAW `sleepStateSample`
-        // stream per session; persist it here so the NEXT pass's `bandSleepStateSamples` read (the H7 confirm)
-        // and the display can see the strap's OWN scored band. ONLY for kept (not edited/dismissed) sessions;
-        // a session with no band samples was omitted (no key) and stays NULL — an absent signal stays absent.
-        var sleepStateByStart: [Int: [Int]] = [:]
-        for night in scoredNights {
-            for (start, states) in night.sessionSleepState where keptStarts.contains(start) {
-                sleepStateByStart[start] = states
-            }
-        }
-        for (start, states) in sleepStateByStart {
-            _ = try? await store.persistSessionSleepState(deviceId: computedId, sessionStart: start, states: states)
-        }
         // ── Overlap-aware banked-sleep heal (#899) ────────────────────────────────────────────────────
         // An unstable strap clock re-banks the SAME night under a shifted timebase, so successive passes
         // detect it at shifted bounds and the upsert above lands a SECOND row beside the stale one (the

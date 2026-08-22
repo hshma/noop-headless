@@ -455,6 +455,27 @@ Health HR write-back to read the **active strap's** HR union — the bridge had 
 writes could go stale after a device change. No Kotlin mirrors exist anymore; the parity/byte-twin
 language elsewhere in this doc now refers to contract stability only.
 
+### 3.23 Sleep-session bank ordering + orphaned-daily self-heal (fork — 2026-08-22)
+Field report: a scored daily (476 min) + `skin_temp_mean` persisted with **zero** `sleepSession` rows
+for that wake-day — Apple Health got no sleep and vitals fell back to the noon stamp. Detection and
+the store upsert both reproduce fine in isolation; the failure class is a pass killed between its two
+write phases (dailies at `persistComputedScores`, sessions later), after which the watermark gate
+(`hrFingerprint()`) skips every re-score forever because raw HR never moves again. Two structural
+guards, both fork-side:
+- **Bank-before-scores ORDER CONTRACT**: the #318/#68 suppression filter → `upsertSleepSessions` →
+  per-epoch motion/band-state persists now run BEFORE `persistComputedScores`. A mid-pass kill can no
+  longer strand dailies without their session rows. Strap-log lines added:
+  `sleep-bank(#318/#68): suppressed …` and `sleep-bank: banked N session(s) under …`.
+- **Watermark-gate orphan probe**: both skip paths (idle tick; post-offload `skipIfUnchanged`) first
+  run `hasOrphanedSleepDaily(store:)` — recent computed dailies carrying `totalSleepMin > 0` whose
+  wake-day holds NO stored session across any owning namespace (`-noop`, active, canonical,
+  wearable-import, apple-health), excluding days explained by an edit or an overlapping dismissed span.
+  When found, ONE healing pass is forced instead of the skip (throttled to once / 10 min;
+  `sleep-heal:` strap-log line). This heals an already-orphaned store on the next launch with no
+  hardware needed.
+Merge note: upstream may reorder/rewrite this region (#1005 cache, heal #899/#1248 all live here);
+keep BOTH guards when resolving.
+
 ### 3.20 Sleep history editor in Settings (fork)
 Re-uses the existing durable `SleepTimeEditor` (`SleepView` hero pencil, `Repository.editSleepTimes` → `applySleepEdit` → `SleepWindowReclip`/`restageFromRaw`, `IntelligenceEngine.analyzeRecent`, `SleepEditGuard.clampedEditWindow`/`autoCorrectedBed`/`isDisjoint`) but makes it discoverable for **every** recorded night, not just last night:
 - `Strand/Screens/SleepHistorySettingsView.swift` (macOS, `ScreenScaffold`/`NoopCard`) and `StrandiOS/App/SleepHistorySettingsView.swift` (iOS, `List` — `Strand/Screens` is excluded from `NOOPiOS`, so a shared file would miss `ScreenScaffold`) — lists `repo.allSleepSessions()` newest-first, row = `effectiveStartTs–endTs` + `Edited/Detected`, **Edit** re-opens the same sheet that stages from raw and survives the next sync (`userEdited` flag + overlap guard).

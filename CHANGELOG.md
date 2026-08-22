@@ -45,6 +45,13 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
   button atop Sleep history re-derives them with the same engines as the nightly analysis over the
   edited window and force-pushes the result to Apple Health immediately (30-day write window). Health's
   vitals for an edited night's day now prefer the recomputed row over an imported WHOOP-export daily.
+- **Sleep sessions can no longer be stranded by an interrupted analysis.** A scoring pass killed
+  between writing its daily scores and banking the night's sleep session left a day that showed sleep
+  totals but had no stored session — so nothing reached Apple Health and vitals were stamped at noon.
+  Sessions now bank BEFORE the daily scores, and both skip-gates probe for an existing orphaned day
+  ("sleep totals but no stored session") and force one healing re-score when found, throttled to once
+  per ten minutes. New strap-log lines (`sleep-bank`, `sleep-heal`, suppression counts) make any
+  future occurrence self-explaining from a Diagnostics export.
 
 ---
 
