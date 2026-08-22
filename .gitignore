@@ -121,3 +121,4 @@ tools/linux-capture/captures/
 NOOP-backup-*.noopbak
 *.sqlite-shm
 *.sqlite-wal
+noop-strap-log-*.txt
