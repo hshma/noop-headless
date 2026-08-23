@@ -70,17 +70,26 @@ extension WhoopStore {
             // COUNT(*) and COALESCE(MAX(ts),0) are both NON-NULL, and the aggregate query always returns
             // exactly one row, so fetchOne is non-nil and the columns read straight into Int. The guard is
             // belt-and-suspenders.
+            // COALESCE both HR namespaces (#156/#172): the scoring reads (hrSamples/hrBuckets) union
+            // measured + PPG-estimated rows, so the change-detector must count the SAME stream or a
+            // 5/MG stretch banking only ppgHrSample looks like "nothing changed" to every gate.
             guard let row = try Row.fetchOne(db, sql: """
-                SELECT COUNT(*) AS c, COALESCE(MAX(ts), 0) AS m FROM hrSample
-                WHERE deviceId = ? AND ts >= ? AND ts <= ?
-                """, arguments: [deviceId, from, to]) else { return (0, 0) }
+                SELECT
+                  (SELECT COUNT(*) FROM hrSample    WHERE deviceId = ? AND ts >= ? AND ts <= ?)
+                + (SELECT COUNT(*) FROM ppgHrSample WHERE deviceId = ? AND ts >= ? AND ts <= ?) AS c,
+                  MAX(
+                    (SELECT COALESCE(MAX(ts), 0) FROM hrSample    WHERE deviceId = ? AND ts >= ? AND ts <= ?),
+                    (SELECT COALESCE(MAX(ts), 0) FROM ppgHrSample WHERE deviceId = ? AND ts >= ? AND ts <= ?)
+                  ) AS m
+                """, arguments: [deviceId, from, to, deviceId, from, to,
+                                 deviceId, from, to, deviceId, from, to]) else { return (0, 0) }
             let c: Int = row["c"]
             let m: Int = row["m"]
             return (c, m)
         }
     }
 
-    /// Cross-device raw-HR fingerprint: `(count, maxTs)` over EVERY `hrSample` row, no `deviceId` filter.
+    /// Cross-device raw-HR fingerprint: `(count, maxTs)` over EVERY `hrSample`+`ppgHrSample` row, no `deviceId` filter.
     /// The `analyzeRecent` re-score gate (#1392) only needs to answer "did the raw stream change AT ALL",
     /// so it must see HR that lands under ANY id — an Oura ring, an Apple Watch, or a WHOOP re-added under a
     /// fresh `whoop-<uuid>` — not only the literal "my-whoop" the engine is constructed with. The per-device
@@ -91,7 +100,11 @@ extension WhoopStore {
     public func hrFingerprint() async throws -> (count: Int, maxTs: Int) {
         try syncRead { db in
             guard let row = try Row.fetchOne(db, sql: """
-                SELECT COUNT(*) AS c, COALESCE(MAX(ts), 0) AS m FROM hrSample
+                SELECT
+                  (SELECT COUNT(*) FROM hrSample)
+                + (SELECT COUNT(*) FROM ppgHrSample) AS c,
+                  MAX((SELECT COALESCE(MAX(ts), 0) FROM hrSample),
+                      (SELECT COALESCE(MAX(ts), 0) FROM ppgHrSample)) AS m
                 """) else { return (0, 0) }
             let c: Int = row["c"]
             let m: Int = row["m"]
