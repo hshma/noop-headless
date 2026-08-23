@@ -184,7 +184,7 @@ struct SyncTab: View {
                 if let bpm = model.bpm ?? live.heartRate, live.connected {
                     statusRow("Heart rate", value: "\(bpm) bpm")
                 }
-                statusRow("Last strap sync", value: strapSyncLine)
+                statusRow("Data synced up to", value: strapSyncLine)
                 if live.backfilling {
                     statusRow("Backfill", value: live.syncChunksThisSession > 0
                               ? String(localized: "Syncing… \(live.syncChunksThisSession) chunks")
@@ -223,7 +223,7 @@ struct SyncTab: View {
 
     private var strapSyncLine: String {
         if let ts = live.lastSyncedDataTs {
-            return Date(timeIntervalSince1970: TimeInterval(ts)).formatted(.relative(presentation: .named)) + String(localized: " (data)")
+            return Date(timeIntervalSince1970: TimeInterval(ts)).formatted(.relative(presentation: .named))
         }
         guard let t = live.lastSyncedAt else { return String(localized: "Never") }
         return Date(timeIntervalSince1970: t).formatted(.relative(presentation: .named))
