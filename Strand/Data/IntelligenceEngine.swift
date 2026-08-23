@@ -451,6 +451,11 @@ final class IntelligenceEngine: ObservableObject {
         }
         if result.didChange {
             diagnosticSink?("Heal(#547): purged \(result.rawRowsDeleted) raw + \(result.computedRowsDeleted) computed row(s) with implausible (bad-clock) timestamps; rescoring the real days.", nil)
+            // Clear the request BEFORE the awaited rescore: a sync whose ingest gate drops bad-clock
+            // records during that multi-minute pass re-raises it (#547 re-arm), and the old order —
+            // clear unconditionally after the await — erased exactly those mid-pass requests, losing
+            // the purge they asked for. Clearing first means any re-raise survives this run.
+            UserDefaults.standard.set(false, forKey: Self.timestampHealPendingKey)
             // Recompute the affected real days from the surviving raw rows so the polluted (e.g. 721)
             // blocks regenerate cleanly. The dashboard refresh happens inside analyzeRecent on persist.
             await analyzeRecent(maxDays: historyDays)
@@ -459,8 +464,6 @@ final class IntelligenceEngine: ObservableObject {
             guard !computing else { return }
         }
         UserDefaults.standard.set(true, forKey: Self.timestampHealFlagKey)
-        // Clear the re-pollution request now that this re-heal has run , a future bad-clock sync re-arms it.
-        UserDefaults.standard.set(false, forKey: Self.timestampHealPendingKey)
     }
 
     /// Compute on-device scores for each of the last `maxDays` that actually has raw HR data.
