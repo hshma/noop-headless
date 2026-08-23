@@ -20,10 +20,8 @@ import Foundation
 enum HealthWriteFeature: String, CaseIterable {
     case sleep
     case heartRate
-    case workouts
     case restingHeartRate
     case hrvSdnn
-    case spo2
     case respiratoryRate
     case wristTemp
     case stepActiveKcal

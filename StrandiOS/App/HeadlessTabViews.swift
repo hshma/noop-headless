@@ -447,10 +447,8 @@ struct SettingsTab: View {
     // (HealthWritePrefs); all default ON so an untouched install writes exactly as before.
     @AppStorage(HealthWriteFeature.sleep.key) private var writeSleepEnabled = true
     @AppStorage(HealthWriteFeature.heartRate.key) private var writeHeartRateEnabled = true
-    @AppStorage(HealthWriteFeature.workouts.key) private var writeWorkoutsEnabled = true
     @AppStorage(HealthWriteFeature.restingHeartRate.key) private var writeRestingHeartRateEnabled = true
     @AppStorage(HealthWriteFeature.hrvSdnn.key) private var writeHrvSdnnEnabled = true
-    @AppStorage(HealthWriteFeature.spo2.key) private var writeSpo2Enabled = true
     @AppStorage(HealthWriteFeature.respiratoryRate.key) private var writeRespiratoryRateEnabled = true
     @AppStorage(HealthWriteFeature.wristTemp.key) private var writeWristTempEnabled = true
     @AppStorage(HealthWriteFeature.stepActiveKcal.key) private var writeStepActiveKcalEnabled = true
@@ -601,10 +599,8 @@ struct SettingsTab: View {
         Section {
             writeToggle("Sleep stages", systemImage: "bed.double.fill", feature: .sleep, $writeSleepEnabled)
             writeToggle("Heart rate stream", systemImage: "waveform.path.ecg", feature: .heartRate, $writeHeartRateEnabled)
-            writeToggle("Workouts", systemImage: "figure.run", feature: .workouts, $writeWorkoutsEnabled)
             writeToggle("Resting heart rate", systemImage: "heart.circle", feature: .restingHeartRate, $writeRestingHeartRateEnabled)
             writeToggle("HRV / SDNN", systemImage: "waveform", feature: .hrvSdnn, $writeHrvSdnnEnabled)
-            writeToggle("Blood oxygen", systemImage: "lungs.fill", feature: .spo2, $writeSpo2Enabled)
             writeToggle("Respiratory rate", systemImage: "wind", feature: .respiratoryRate, $writeRespiratoryRateEnabled)
             writeToggle("Wrist temperature", systemImage: "thermometer.medium", feature: .wristTemp, $writeWristTempEnabled)
             writeToggle("Step calories (gap-fill)", systemImage: "figure.walk", feature: .stepActiveKcal, $writeStepActiveKcalEnabled)

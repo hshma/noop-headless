@@ -515,8 +515,9 @@ Settings › Apple Health exposes one toggle per synced data type; the bridge re
 the single `writeBack` funnel, so every outbound path obeys them (auto write-back, manual "Sync now",
 the §3.22 force pass). Store: `StrandiOS/Health/HealthWritePrefs.swift` (`HealthWriteFeature`, keys
 `healthWrite.<raw>`, **all default ON**). Features: `sleep`, `heartRate`, `workouts`,
-`restingHeartRate`, `hrvSdnn`, `spo2`, `respiratoryRate`, `wristTemp`, `stepActiveKcal`,
-`bmrRestingKcal`.
+`restingHeartRate`, `hrvSdnn`, `respiratoryRate`, `wristTemp`, `stepActiveKcal`,
+`bmrRestingKcal`. Workouts and blood oxygen are deliberately NOT toggleable — they always
+write when authorized.
 - **Skip-future-only semantics**: a disabled type stops being written; already-synced samples stay
   in Apple Health and re-enabling resumes on the next pass. Authorization is unaffected (all write
   types still requested up-front) — toggles are an app-level gate, not a permission change.

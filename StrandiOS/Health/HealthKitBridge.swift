@@ -1037,7 +1037,7 @@ final class HealthKitBridge: ObservableObject {
             if let sdnn = row.avgSdnn ?? row.avgHrv, !HealthWriteFeature.isDisabled(.hrvSdnn) {
                 add(.heartRateVariabilitySDNN, .secondUnit(with: .milli), sdnn, row.day, at)
             }
-            if let spo2 = row.spo2Pct, !HealthWriteFeature.isDisabled(.spo2) {
+            if let spo2 = row.spo2Pct {
                 add(.oxygenSaturation, .percent(), spo2 / 100, row.day, at)
             }
             if let rr = row.respRateBpm, !HealthWriteFeature.isDisabled(.respiratoryRate) {
@@ -1203,7 +1203,6 @@ final class HealthKitBridge: ObservableObject {
     /// Dedup: `HKMetadataKeyExternalUUID = noop:<deviceId>:workout:<startTs>` in the workout
     /// metadata; delete-then-write scoped to our own source, like sleep and the vitals.
     private func writeWorkouts(whoopStore: WhoopStore, fromTs: Int, toTs: Int) async throws {
-        guard !HealthWriteFeature.isDisabled(.workouts) else { return }   // Settings › Apple Health gate
         guard store.authorizationStatus(for: .workoutType()) == .sharingAuthorized else { return }
         let mine = (try? await whoopStore.workouts(deviceId: noopDeviceId, from: fromTs, to: toTs, limit: 500)) ?? []
         let computed = (try? await whoopStore.workouts(deviceId: computedDeviceId, from: fromTs, to: toTs, limit: 500)) ?? []

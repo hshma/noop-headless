@@ -45,10 +45,10 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
   button atop Sleep history re-derives them with the same engines as the nightly analysis over the
   edited window and force-pushes the result to Apple Health immediately (30-day write window). Health's
   vitals for an edited night's day now prefer the recomputed row over an imported WHOOP-export daily.
-- **Choose what NOOP writes into Apple Health.** A new Settings › Apple Health section puts a toggle
-  on every synced data type: sleep stages, the continuous heart-rate stream, workouts, and each
-  nightly vital separately (resting HR, HRV/SDNN, blood oxygen, respiratory rate, wrist temperature),
-  plus the two derived gap-fills (step calories, BMR resting energy). Switching a type off stops
+- **Choose what NOOP writes into Apple Health.** A new Settings › Apple Health section puts toggles on eight
+  synced data types: sleep stages, the continuous heart-rate stream, and nightly vitals separately
+  (resting HR, HRV/SDNN, respiratory rate, wrist temperature), plus the two derived gap-fills (step
+  calories, BMR resting energy). Workouts and blood oxygen always write. Switching a type off stops
   future writes only — anything already synced stays — and re-enabling resumes on the next sync.
   The heart-rate gate sits before its write cursor, so a disabled stretch backfills instead of leaving
   a permanent hole. All types are on by default; permissions are unchanged.
