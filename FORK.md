@@ -510,6 +510,25 @@ reproduces as this parse bug on current firmware, not register corruption.
 
 ---
 
+### 3.25 Per-type Apple Health write toggles (fork — iOS)
+Settings › Apple Health exposes one toggle per synced data type; the bridge reads the same keys at
+the single `writeBack` funnel, so every outbound path obeys them (auto write-back, manual "Sync now",
+the §3.22 force pass). Store: `StrandiOS/Health/HealthWritePrefs.swift` (`HealthWriteFeature`, keys
+`healthWrite.<raw>`, **all default ON**). Features: `sleep`, `heartRate`, `workouts`,
+`restingHeartRate`, `hrvSdnn`, `spo2`, `respiratoryRate`, `wristTemp`, `stepActiveKcal`,
+`bmrRestingKcal`.
+- **Skip-future-only semantics**: a disabled type stops being written; already-synced samples stay
+  in Apple Health and re-enabling resumes on the next pass. Authorization is unaffected (all write
+  types still requested up-front) — toggles are an app-level gate, not a permission change.
+- **HR-cursor caution**: the `.heartRate` gate sits BEFORE the `hkHRWriteCursor.v1.<deviceId>` read,
+  so a disabled stretch never consumes the 48 h rewrite window — re-enabling backfills the gap.
+- Vitals gate per-`add()` inside `writeVitals`; session reads + wake-stamping stay unconditional so
+  partial selections keep correct timestamps.
+- UI: headless Settings tab "Apple Health" section (10 rows) + a Sync-tab hint line when any type is
+  off (`HealthWriteFeature.disabledCount`). iOS-only by construction (bridge has no macOS surface).
+Merge guard: if upstream ever ships its own Health write settings, map or rename keys deliberately —
+do not let two preference systems race on the same writers.
+
 ## 4. Apple Health write-back (outbound) reference
 
 Everything below is in `StrandiOS/Health/HealthKitBridge.swift` (line numbers approximate at time of

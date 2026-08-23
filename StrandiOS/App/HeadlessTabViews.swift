@@ -94,6 +94,11 @@ struct SyncTab: View {
                 Divider().overlay(StrandPalette.hairline)
 
                 statusRow("Last synced", value: lastSyncLine)
+                if HealthWriteFeature.disabledCount > 0 {
+                    Text("\(HealthWriteFeature.disabledCount) write type\(HealthWriteFeature.disabledCount == 1 ? "" : "s") switched off — Settings › Apple Health.")
+                        .font(StrandFont.footnote)
+                        .foregroundStyle(StrandPalette.textTertiary)
+                }
                 if let error = health.lastError {
                     Text(error)
                         .font(StrandFont.footnote)
@@ -438,6 +443,18 @@ struct SettingsTab: View {
     @EnvironmentObject private var live: LiveState
     @EnvironmentObject private var behavior: BehaviorStore
     @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
+    // Per-type Apple Health write gates (#health-write-toggles) — the SAME keys the bridge reads
+    // (HealthWritePrefs); all default ON so an untouched install writes exactly as before.
+    @AppStorage(HealthWriteFeature.sleep.key) private var writeSleepEnabled = true
+    @AppStorage(HealthWriteFeature.heartRate.key) private var writeHeartRateEnabled = true
+    @AppStorage(HealthWriteFeature.workouts.key) private var writeWorkoutsEnabled = true
+    @AppStorage(HealthWriteFeature.restingHeartRate.key) private var writeRestingHeartRateEnabled = true
+    @AppStorage(HealthWriteFeature.hrvSdnn.key) private var writeHrvSdnnEnabled = true
+    @AppStorage(HealthWriteFeature.spo2.key) private var writeSpo2Enabled = true
+    @AppStorage(HealthWriteFeature.respiratoryRate.key) private var writeRespiratoryRateEnabled = true
+    @AppStorage(HealthWriteFeature.wristTemp.key) private var writeWristTempEnabled = true
+    @AppStorage(HealthWriteFeature.stepActiveKcal.key) private var writeStepActiveKcalEnabled = true
+    @AppStorage(HealthWriteFeature.bmrRestingKcal.key) private var writeBmrRestingKcalEnabled = true
     @State private var diagnosticsBusy = false
     @State private var diagnosticsError: String?
 
@@ -505,6 +522,7 @@ struct SettingsTab: View {
                 }
                 alarmSection
                 backgroundSyncSection
+                healthWriteSection
                 Section("Sleep history") {
                     NavigationLink(destination: SleepHistorySettingsView()
                         .environmentObject(model.repo)
@@ -574,6 +592,38 @@ struct SettingsTab: View {
         .onChange(of: behavior.smartAlarmEnabled) { _ in model.applySmartAlarm() }
         .onChange(of: behavior.smartAlarmMinutes) { _ in model.applySmartAlarm() }
         .onChange(of: behavior.smartAlarmWeekdays) { _ in model.applySmartAlarm() }
+    }
+
+    /// Per-type Apple Health write gates (#health-write-toggles): each row switches ONE synced data
+    /// type on/off; the bridge reads the same keys at the writeBack funnel. Skip-future-only — already
+    /// synced samples stay in Apple Health, and re-enabling resumes on the next pass.
+    private var healthWriteSection: some View {
+        Section {
+            writeToggle("Sleep stages", systemImage: "bed.double.fill", feature: .sleep, $writeSleepEnabled)
+            writeToggle("Heart rate stream", systemImage: "waveform.path.ecg", feature: .heartRate, $writeHeartRateEnabled)
+            writeToggle("Workouts", systemImage: "figure.run", feature: .workouts, $writeWorkoutsEnabled)
+            writeToggle("Resting heart rate", systemImage: "heart.circle", feature: .restingHeartRate, $writeRestingHeartRateEnabled)
+            writeToggle("HRV / SDNN", systemImage: "waveform", feature: .hrvSdnn, $writeHrvSdnnEnabled)
+            writeToggle("Blood oxygen", systemImage: "lungs.fill", feature: .spo2, $writeSpo2Enabled)
+            writeToggle("Respiratory rate", systemImage: "wind", feature: .respiratoryRate, $writeRespiratoryRateEnabled)
+            writeToggle("Wrist temperature", systemImage: "thermometer.medium", feature: .wristTemp, $writeWristTempEnabled)
+            writeToggle("Step calories (gap-fill)", systemImage: "figure.walk", feature: .stepActiveKcal, $writeStepActiveKcalEnabled)
+            writeToggle("BMR resting energy", systemImage: "flame.fill", feature: .bmrRestingKcal, $writeBmrRestingKcalEnabled)
+        } header: {
+            Text("Apple Health")
+        } footer: {
+            Text("What NOOP writes INTO Apple Health. Switching a type off stops future writes — anything already synced stays. Re-enabling resumes on the next sync.")
+        }
+    }
+
+    private func writeToggle(_ title: LocalizedStringKey, systemImage: String,
+                             feature: HealthWriteFeature, _ enabled: Binding<Bool>) -> some View {
+        Toggle(isOn: enabled) {
+            Label(title, systemImage: systemImage)
+                .font(StrandFont.subhead)
+        }
+        .tint(StrandPalette.accent)
+        .accessibilityLabel(Text("Write \(title) to Apple Health"))
     }
 
     /// Headless background catch-up (default ON): a BGAppRefresh window periodically attaches to the

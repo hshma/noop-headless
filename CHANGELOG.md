@@ -45,6 +45,13 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
   button atop Sleep history re-derives them with the same engines as the nightly analysis over the
   edited window and force-pushes the result to Apple Health immediately (30-day write window). Health's
   vitals for an edited night's day now prefer the recomputed row over an imported WHOOP-export daily.
+- **Choose what NOOP writes into Apple Health.** A new Settings › Apple Health section puts a toggle
+  on every synced data type: sleep stages, the continuous heart-rate stream, workouts, and each
+  nightly vital separately (resting HR, HRV/SDNN, blood oxygen, respiratory rate, wrist temperature),
+  plus the two derived gap-fills (step calories, BMR resting energy). Switching a type off stops
+  future writes only — anything already synced stays — and re-enabling resumes on the next sync.
+  The heart-rate gate sits before its write cursor, so a disabled stretch backfills instead of leaving
+  a permanent hole. All types are on by default; permissions are unchanged.
 - **Alarm readback no longer misreads as year-2043.** On current WHOOP 4.0 firmware (41.17.6.0) the
   GET_ALARM_TIME answer carries two leading flag bytes, so NOOP's defensive decoder read the second
   one into the timestamp and reported "armed for 2043" with a growing mismatch streak — while the

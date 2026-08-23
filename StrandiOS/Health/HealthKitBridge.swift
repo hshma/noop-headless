@@ -1022,7 +1022,8 @@ final class HealthKitBridge: ObservableObject {
             let appleStyleRhr = hrByDay[row.day].flatMap {
                 AppleStyleRestingHR.nightRestingHR(spans: spansByDay[row.day] ?? [], samples: $0)
             }
-            if let bpm = appleStyleRhr ?? row.restingHr.map(Double.init) {
+            if let bpm = appleStyleRhr ?? row.restingHr.map(Double.init),
+               !HealthWriteFeature.isDisabled(.restingHeartRate) {
                 add(.restingHeartRate, HKUnit.count().unitDivided(by: .minute()), bpm, row.day, at)
             }
             // Export the GENUINE SDNN (v31) when present — the strap's `avgHrv` is RMSSD, which HealthKit
@@ -1033,16 +1034,16 @@ final class HealthKitBridge: ObservableObject {
             // `avgHrv` already IS SDNN. The `avgHrv` fallback fires for those two before re-scoring, and
             // permanently for summary-only sources (Oura) that give RMSSD with no raw R-R to derive SDNN from
             // — HealthKit's single HRV type leaves no better label there.
-            if let sdnn = row.avgSdnn ?? row.avgHrv {
+            if let sdnn = row.avgSdnn ?? row.avgHrv, !HealthWriteFeature.isDisabled(.hrvSdnn) {
                 add(.heartRateVariabilitySDNN, .secondUnit(with: .milli), sdnn, row.day, at)
             }
-            if let spo2 = row.spo2Pct {
+            if let spo2 = row.spo2Pct, !HealthWriteFeature.isDisabled(.spo2) {
                 add(.oxygenSaturation, .percent(), spo2 / 100, row.day, at)
             }
-            if let rr = row.respRateBpm {
+            if let rr = row.respRateBpm, !HealthWriteFeature.isDisabled(.respiratoryRate) {
                 add(.respiratoryRate, HKUnit.count().unitDivided(by: .minute()), rr, row.day, at)
             }
-            if let skinMean = skinMeanByDay[row.day] {
+            if let skinMean = skinMeanByDay[row.day], !HealthWriteFeature.isDisabled(.wristTemp) {
                 add(.bodyTemperature, HKUnit.degreeCelsius(), skinMean, row.day, at)
             }
         }
@@ -1079,6 +1080,7 @@ final class HealthKitBridge: ObservableObject {
     /// fragment's key, so a night previously written as two entries fully clears when it becomes
     /// one; delete-then-write scoped to our own `HKSource`, like the vitals.
     private func writeSleep(sessions: [CachedSleepSession]) async throws {
+        guard !HealthWriteFeature.isDisabled(.sleep) else { return }   // Settings › Apple Health gate
         guard let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis),
               store.authorizationStatus(for: type) == .sharingAuthorized else { return }
         let blocks = sessions.map { SleepStageTotals.NightBlock(start: $0.effectiveStartTs, end: $0.endTs) }
@@ -1140,6 +1142,9 @@ final class HealthKitBridge: ObservableObject {
     /// backfills a recent night reconciles. Offloads older than 48 h behind the cursor are missed
     /// until the cursor is cleared — accepted trade-off for not re-walking 14 days every sync.
     private func writeHeartRate(whoopStore: WhoopStore, fromTs: Int, nowTs: Int) async throws {
+        // Gate BEFORE the cursor is read or advanced: a disabled stretch must not consume the write
+        // window, so re-enabling backfills the gap instead of leaving a permanent hole in the stream.
+        guard !HealthWriteFeature.isDisabled(.heartRate) else { return }   // Settings › Apple Health gate
         guard let type = HKQuantityType.quantityType(forIdentifier: .heartRate),
               store.authorizationStatus(for: type) == .sharingAuthorized else { return }
         let cursor = UserDefaults.standard.integer(forKey: hrWriteCursorKey)
@@ -1198,6 +1203,7 @@ final class HealthKitBridge: ObservableObject {
     /// Dedup: `HKMetadataKeyExternalUUID = noop:<deviceId>:workout:<startTs>` in the workout
     /// metadata; delete-then-write scoped to our own source, like sleep and the vitals.
     private func writeWorkouts(whoopStore: WhoopStore, fromTs: Int, toTs: Int) async throws {
+        guard !HealthWriteFeature.isDisabled(.workouts) else { return }   // Settings › Apple Health gate
         guard store.authorizationStatus(for: .workoutType()) == .sharingAuthorized else { return }
         let mine = (try? await whoopStore.workouts(deviceId: noopDeviceId, from: fromTs, to: toTs, limit: 500)) ?? []
         let computed = (try? await whoopStore.workouts(deviceId: computedDeviceId, from: fromTs, to: toTs, limit: 500)) ?? []
@@ -1284,6 +1290,7 @@ final class HealthKitBridge: ObservableObject {
     /// Estimates are APPROXIMATE (walking-equivalent; not laboratory calorimetry or cloud/clinical
     /// parity). Written only as a gap-fill, so the honest label is "estimated from your step count".
     private func writeStepDerivedActiveEnergy(fromTs: Int, nowTs: Int) async throws {
+        guard !HealthWriteFeature.isDisabled(.stepActiveKcal) else { return }   // Settings › Apple Health gate
         guard let type = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
               store.authorizationStatus(for: type) == .sharingAuthorized else { return }
         let now = Date()
@@ -1372,6 +1379,7 @@ final class HealthKitBridge: ObservableObject {
     /// parity). Written only as a gap-fill, so the honest label is "estimated from your body
     /// measurements".
     private func writeRestingEnergy(fromTs: Int, nowTs: Int) async throws {
+        guard !HealthWriteFeature.isDisabled(.bmrRestingKcal) else { return }   // Settings › Apple Health gate
         guard let type = HKQuantityType.quantityType(forIdentifier: .basalEnergyBurned),
               store.authorizationStatus(for: type) == .sharingAuthorized else { return }
         let now = Date()
