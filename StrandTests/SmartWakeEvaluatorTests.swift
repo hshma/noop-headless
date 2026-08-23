@@ -79,6 +79,28 @@ final class SmartWakeEvaluatorTests: XCTestCase {
         XCTAssertTrue(why.hasPrefix("not enough recent samples"), why)
     }
 
+    /// Regression (2026-08-24 audit): with <10 context samples the old code fell back to
+    /// baseline = recentMedian, making the deep guard `x ≤ x−4` unsatisfiable and the light test
+    /// trivially true — a GUARANTEED fire in any stage. Reachable by an app relaunch mid-window
+    /// rebuilding the ring: ≥6 recent samples but thin context. Must wait instead.
+    func testWaits_onInsufficientContext_afterRelaunch() {
+        // Recent 6 min flat-LOW deep valley; only 3 context points before it.
+        var samples = flat(48, start: targetTs - 9 * 60, spanMin: 3)
+        samples += flat(49, start: targetTs - 6 * 60, spanMin: 6)
+        guard case .wait(let why) = eval(samples, now: targetTs - 60) else {
+            return XCTFail("thin context must wait, never fire")
+        }
+        XCTAssertTrue(why.hasPrefix("not enough context"), why)
+    }
+
+    /// The interpolated p50 keeps the deep-spread test meaningful for even-count windows
+    /// ([50,51,52,53] → median 51.5, not the upper element), so a mildly varying low stretch still
+    /// reads as deep when its spread is small relative to baseline.
+    func testEvenCountMedian_interpolated() {
+        XCTAssertEqual(SmartWakeEvaluator.percentile([50, 51, 52, 53], 0.5), 51.5)
+        XCTAssertEqual(SmartWakeEvaluator.percentile([50], 0.5), 50)
+    }
+
     /// The context baseline must EXCLUDE the recent stretch, or a long deep valley drags the bar down
     /// and deep reads as light. Context pinned high (65), recent pinned low-flat (52): deep signature.
     func testBaseline_excludesRecentStretch() {

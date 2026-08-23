@@ -102,15 +102,23 @@ enum BackgroundSync {
     /// window is armed for later (the resubmit floor above and iOS's own scheduling rate-limit cadence).
     private static func handle(task: BGTask, runPostSync: @escaping @MainActor () async -> Void) async {
         let completion = TaskCompletionGuard(task: task)
+        // Arm the successor BEFORE any work (mirrors HealthWritebackBackgroundScheduler): the
+        // expiration path below can be followed by instant process death when the background budget
+        // runs out, and a submit that only happens at the end of `handle` is then never executed —
+        // the request is consumed and background catch-up starves until the app is next opened.
+        // Submitting again after the run keeps the normal floor cadence; submitting twice is
+        // idempotent (a new BGAppRefreshTaskRequest replaces the pending one).
+        if isEnabled { submitBackgroundRequest() }
         // iOS can kill the process before our work below returns if the background budget runs out;
         // report that honestly as a failure (so the run is retried) instead of leaving the task marked
-        // incomplete.
+        // incomplete. The successor is already armed above, so expiration no longer starves us.
         task.expirationHandler = { completion.finish(success: false) }
         // Disable-vs-delivery race: `setEnabled(false)` cancels the pending request, but iOS can already be
         // delivering one when the user turns the feature off — `cancel` loses that race. Gate on a fresh
         // enabled read so a stale delivery can't resurrect a background sync the user turned off. Disabled
-        // is a terminal no-op: nothing to sync, nothing to resubmit.
+        // is a terminal no-op: nothing to sync, nothing to resubmit (cancel the early arm too).
         guard isEnabled else {
+            cancel()
             completion.finish(success: true)
             return
         }

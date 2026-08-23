@@ -52,11 +52,13 @@ enum SmartWakeEvaluator {
         let rP90 = percentile(recentSorted, 0.9)
 
         // Context: the prior ~45 minutes sets tonight's personal baseline (excluding the recent
-        // stretch so the current state cannot define its own reference).
+        // stretch so the current state cannot define its own reference). With too little context we
+        // REFUSE rather than fall back to the recent median: a self-referential baseline makes the
+        // deep guard unsatisfiable (`x ≤ x−4`) and the light test trivially true — a guaranteed wrong
+        // buzz in any stage, e.g. right after an app relaunch mid-window rebuilt the ring.
         let context = samples.filter { $0.ts > now - contextWindowSec && $0.ts <= now - recentWindowSec }
-        let baseline: Double = context.count >= 10
-            ? percentile(context.map(\.bpm).sorted(), 0.4)
-            : rMedian
+        guard context.count >= 10 else { return .wait(reason: "not enough context (\(context.count))") }
+        let baseline = percentile(context.map(\.bpm).sorted(), 0.4)
 
         // Deep-like: flat AND low. Both conditions must hold — a flat-but-high stretch is resting
         // awake (a fine time to wake), a low-but-variable one is cycling light sleep.
@@ -68,7 +70,7 @@ enum SmartWakeEvaluator {
         let prior = samples.filter { $0.ts > now - 9 * 60 && $0.ts <= now - 3 * 60 }
         let rise = prior.count >= 5 ? rMedian - percentile(prior.map(\.bpm).sorted(), 0.5) : 0
         if rMedian >= baseline - 2 {
-            return .fire(reason: String(format: "at/below-baseline band (median %.0f, base %.0f)", rMedian, baseline))
+            return .fire(reason: String(format: "at/above-baseline band (median %.0f, base %.0f)", rMedian, baseline))
         }
         if rise >= 6 {
             return .fire(reason: String(format: "surfacing (rise +%.0f bpm over prior stretch)", rise))
@@ -77,10 +79,16 @@ enum SmartWakeEvaluator {
                                     rMedian, baseline, rise))
     }
 
-    /// Nearest-rank percentile on a pre-sorted array (empty-safe → 0).
+    /// Linear-interpolated percentile on a pre-sorted array (empty-safe → 0). Interpolation makes
+    /// p50 the true median for even counts, so the deep-spread test measures the real middle rather
+    /// than biasing toward the upper element.
     static func percentile(_ sorted: [Double], _ p: Double) -> Double {
         guard !sorted.isEmpty else { return 0 }
-        let idx = min(sorted.count - 1, max(0, Int((p * Double(sorted.count)).rounded(.down))))
-        return sorted[idx]
+        guard sorted.count > 1 else { return sorted[0] }
+        let pos = p * Double(sorted.count - 1)
+        let lo = Int(pos.rounded(.down))
+        let hi = min(lo + 1, sorted.count - 1)
+        let frac = pos - Double(lo)
+        return sorted[lo] + (sorted[hi] - sorted[lo]) * frac
     }
 }

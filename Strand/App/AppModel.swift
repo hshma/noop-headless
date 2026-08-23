@@ -598,21 +598,6 @@ final class AppModel: ObservableObject {
     ///
     /// A closure rather than a direct reference because `HealthKitBridge` owns iOS-only HealthKit state
     /// while this type is shared with macOS, and the bridge is a `@StateObject` the app scene owns.
-    /// Window width for AUTOMATIC rescore passes (idle tick + post-offload). A cold full pass on a
-    /// large store holds a huge working set, and iOS jetsams BACKGROUNDED apps at a small memory
-    /// ceiling — the 2026-08-22/23 field reports show backgrounded passes dying every ~20–40 s
-    /// (relaunch loop in the strap log), so no automatic pass ever completed and fresh nights never
-    /// scored. Backgrounded auto passes now cover the recent 8 nights (everything Health writes back
-    /// anyway); foreground runs and every explicit path (edit / import / recompute / heal) keep the
-    /// full default 21-day window. iOS-only distinction; macOS has no backgrounded-app ceiling.
-    static var autoRescoreMaxDays: Int {
-        #if os(iOS)
-        UIApplication.shared.applicationState == .active ? 21 : 8
-        #else
-        21
-        #endif
-    }
-
     var healthWriteBack: (() async -> Void)?
     /// Force variant (§3.22 recompute): bypasses the 30 s foreground throttle and reports whether the
     /// pass completed (`false` = store/error failure), so the caller can surface an honest outcome.
@@ -1490,6 +1475,21 @@ final class AppModel: ObservableObject {
     /// connection (a buzz command needs the link), and on a once-per-target-night latch persisted in
     /// defaults so a relaunch mid-window cannot fire twice. The pure decision lives in
     /// `SmartWakeEvaluator.evaluate` (unit-pinned); this wrapper only samples, gates and acts.
+    /// Window width for AUTOMATIC rescore passes (idle tick + post-offload). A cold full pass on a
+    /// large store holds a huge working set, and iOS jetsams BACKGROUNDED apps at a small memory
+    /// ceiling — the 2026-08-22/23 field reports show backgrounded passes dying every ~20–40 s
+    /// (relaunch loop in the strap log), so no automatic pass ever completed and fresh nights never
+    /// scored. Backgrounded auto passes now cover the recent 8 nights (everything Health writes back
+    /// anyway); foreground runs and every explicit path (edit / import / recompute / heal) keep the
+    /// full default 21-day window. iOS-only distinction; macOS has no backgrounded-app ceiling.
+    static var autoRescoreMaxDays: Int {
+        #if os(iOS)
+        UIApplication.shared.applicationState == .active ? 21 : 8
+        #else
+        21
+        #endif
+    }
+
     func evaluateSmartWake() {
         guard behavior.smartWakeEnabled, behavior.smartAlarmEnabled else { return }
         guard live.connected else { return }
