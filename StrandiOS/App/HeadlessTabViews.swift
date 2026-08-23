@@ -18,6 +18,7 @@ struct SyncTab: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var live: LiveState
     @EnvironmentObject private var health: HealthKitBridge
+    @EnvironmentObject private var repo: Repository
 
     var body: some View {
         NavigationStack {
@@ -185,6 +186,7 @@ struct SyncTab: View {
                     statusRow("Heart rate", value: "\(bpm) bpm")
                 }
                 statusRow("Data synced up to", value: strapSyncLine)
+                sleepSyncRow
                 if live.backfilling {
                     statusRow("Backfill", value: live.syncChunksThisSession > 0
                               ? String(localized: "Syncing… \(live.syncChunksThisSession) chunks")
@@ -227,6 +229,20 @@ struct SyncTab: View {
         }
         guard let t = live.lastSyncedAt else { return String(localized: "Never") }
         return Date(timeIntervalSince1970: t).formatted(.relative(presentation: .named))
+    }
+
+    /// True when the MOST RECENT sleep session's wake-up falls on today's local calendar day — i.e.
+    /// last night's sleep has been recorded and synced to the store. `repo.sleeps` is oldest→newest.
+    private var lastSleepEndedToday: Bool {
+        guard let latest = repo.sleeps.last else { return false }
+        let wakeDay = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(latest.endTs)))
+        return wakeDay == Calendar.current.startOfDay(for: Date())
+    }
+
+    private var sleepSyncRow: some View {
+        statusRow("Sleep", value: lastSleepEndedToday
+            ? String(localized: "Recorded today ✓")
+            : String(localized: "Not yet today"))
     }
 
     private func statusRow(_ title: LocalizedStringKey, value: String) -> some View {
