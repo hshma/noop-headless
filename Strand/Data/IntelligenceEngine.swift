@@ -603,6 +603,16 @@ final class IntelligenceEngine: ObservableObject {
         // tick/post-offload pass skips forever over data that never actually landed.
         var scoresPersistedOK = true
         var sleepBankFailed = false
+        // Phase-timing instrumentation (#perf-phases): one Date per phase boundary, emitted as
+        // `re-score: phase=<name> <ms>ms` lines so a field export pinpoints where the pass spends
+        // its time. Counts only, no PII; always-on like the existing done/skip lines.
+        var phaseTimings: [(String, Int)] = []
+        var phaseMark = reScoreStart
+        func emitPhase(_ name: String) {
+            let now = Date()
+            phaseTimings.append((name, Int(now.timeIntervalSince(phaseMark) * 1000)))
+            phaseMark = now
+        }
         computing = true
         // #899-A re-arm: clear the lock, then if a forced rescore was dropped while this pass held it,
         // run it ONCE. The flag is cleared BEFORE the re-invoke (a single re-arm), so a forced call landing
@@ -1325,6 +1335,7 @@ final class IntelligenceEngine: ObservableObject {
         // #1005: write the loop's updated reuse cache back to the (main-actor) stored property. The pass ran
         // to completion above (`.value` awaited), so there is no concurrent access.
         dayScanCache = updatedDayScanCache
+        emitPhase("scan")
 
         // #714: replay each skipped day's diagnostic now that we're back on the main actor (diagnosticSink
         // is MainActor-bound). Always-on , not gated behind a test mode, mirroring the Kotlin `diag` sink.
@@ -1811,6 +1822,7 @@ final class IntelligenceEngine: ObservableObject {
         }
 
         // ── Bank detected sleep sessions BEFORE the daily scores ───────────────────────────────────
+        emitPhase("replay")
         // ORDER CONTRACT: sessions must hit sleepSession BEFORE persistComputedScores writes the
         // dailies/metric points. A pass killed between the two write phases otherwise leaves exactly the
         // orphaned state this fork hit on 2026-08-22 — a scored daily (476 min) + skin mean with NO
@@ -1873,6 +1885,7 @@ final class IntelligenceEngine: ObservableObject {
         for (start, states) in sleepStateByStart {
             _ = try? await store.persistSessionSleepState(deviceId: computedId, sessionStart: start, states: states)
         }
+        emitPhase("bank")
 
         // Persist the computed scores under a dedicated "-noop" source so the WHOLE dashboard
         // (Today / Recovery / Strain / Sleep / Trends), not just this screen, reads them. The
@@ -2105,6 +2118,7 @@ final class IntelligenceEngine: ObservableObject {
                 }
             }
         }
+        emitPhase("scores")
 
         // ── Overlap-aware banked-sleep heal (#899) ────────────────────────────────────────────────────
         // An unstable strap clock re-banks the SAME night under a shifted timebase, so successive passes
@@ -2198,6 +2212,7 @@ final class IntelligenceEngine: ObservableObject {
         // today's workout against a resting HR up to `maxDays` old.
         let measuredResting = out.first(where: { $0.rhr != nil })?.rhr.map(Double.init)
         await rescoreManualWorkouts(store: store, profile: up, restingHR: measuredResting)
+        emitPhase("heal+workouts")
 
         results = out
         note = out.isEmpty
@@ -2222,7 +2237,8 @@ final class IntelligenceEngine: ObservableObject {
             pendingForcedRescore = true   // one bounded retry via the existing #899-A re-arm
             diagnosticSink?("re-score: persistence FAILED (scores=\(scoresPersistedOK), sleep=\(!sleepBankFailed)) — watermark NOT advanced; one re-pass armed", nil)
         }
-        diagnosticSink?("re-score: done — scored \(scoredNights.count) night(s) in \(Int(Date().timeIntervalSince(reScoreStart) * 1000)) ms (#1005)", nil)
+        let phaseStr = phaseTimings.map { "\($0.0)=\($0.1)ms" }.joined(separator: " ")
+        diagnosticSink?("re-score: done — scored \(scoredNights.count) night(s) in \(Int(Date().timeIntervalSince(reScoreStart) * 1000)) ms [#1005] [\(phaseStr)]", nil)
     }
 
     /// UserDefaults key for the #836 idle-tick gate: the `(count:maxTs)` HR fingerprint the last completed
