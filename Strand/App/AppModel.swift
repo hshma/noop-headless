@@ -148,8 +148,12 @@ final class AppModel: ObservableObject {
     private var rrBuf: [Int] = []
     private var stressState = BiofeedbackPrefs.loadStressState()
 
-    /// Import source currently writing to the local store, if any.
-    @Published private var activeImportSource: DataSourceImportKind?
+    /// Import sources currently writing to the local store. A SET, not a single slot: three
+    /// independent pipelines run as unstructured Tasks (WHOOP CSV / Apple Health / Mi Band, plus the
+    /// Shortcuts deep-link confirm), and a single optional let either finisher clear the flag for a
+    /// still-running other import — defeating `hasActiveImport`'s launch-time heal/store-contention
+    //  guard mid-import. Each begin/finish now touches only its own kind.
+    @Published private var activeImportSources: Set<DataSourceImportKind> = []
     /// Last WHOOP export import result surfaced in the WHOOP card.
     @Published var whoopImportSummary: String?
     /// Last Apple Health import result surfaced in the Apple Health card.
@@ -166,11 +170,11 @@ final class AppModel: ObservableObject {
     @Published var pendingShortcutHealthImport: ShortcutHealthImport.PendingImport?
 
     /// True while any data-source import is writing to the local store.
-    var hasActiveImport: Bool { activeImportSource != nil }
+    var hasActiveImport: Bool { !activeImportSources.isEmpty }
 
     /// Returns true only for the source currently importing.
     func isImporting(_ source: DataSourceImportKind) -> Bool {
-        activeImportSource == source
+        activeImportSources.contains(source)
     }
 
     /// Whether the last import for a source ended in failure (for warning styling).
@@ -2335,7 +2339,7 @@ final class AppModel: ObservableObject {
 
     /// Marks a source as importing and clears only that source's old status text + failure flag.
     private func beginImport(_ source: DataSourceImportKind) {
-        activeImportSource = source
+        activeImportSources.insert(source)
         switch source {
         case .whoop:
             whoopImportSummary = nil
@@ -2362,6 +2366,6 @@ final class AppModel: ObservableObject {
             xiaomiImportSummary = summary
             xiaomiImportFailed = failed
         }
-        activeImportSource = nil
+        activeImportSources.remove(source)
     }
 }
