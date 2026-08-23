@@ -18,8 +18,10 @@ struct SleepHistorySettingsView: View {
         let session: CachedSleepSession
     }
 
+    /// Newest WAKE day first — rows are dated by the morning the sleep ENDED (#wake-day), matching
+    /// dailyMetric bucketing and every other sleep surface in the app.
     private var sortedSessions: [CachedSleepSession] {
-        sessions.sorted { $0.startTs > $1.startTs }
+        sessions.sorted { $0.endTs > $1.endTs }
     }
 
     /// Stable per-row identity: two distinct fragments can share a `startTs` (different ends survive
@@ -100,14 +102,26 @@ struct SleepHistorySettingsView: View {
 
     private func sleepRow(_ session: CachedSleepSession) -> some View {
         let isEdited = session.userEdited
+        // Rows are dated by the WAKE day (the morning the sleep ended) — the same wake-day bucketing
+        // dailyMetric uses — so an overnight spanning midnight lists under the day it ended on.
+        let wakeDay = Date(timeIntervalSince1970: TimeInterval(session.endTs))
         let bed = Date(timeIntervalSince1970: TimeInterval(session.effectiveStartTs))
         let wake = Date(timeIntervalSince1970: TimeInterval(session.endTs))
         let mins = max(0, (session.endTs - session.effectiveStartTs) / 60)
         let length = mins >= 60 ? "\(mins/60)h \(mins%60)m" : "\(mins)m"
         return HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(bed.formatted(date: .abbreviated, time: .omitted))
-                    .font(.subheadline.weight(.semibold))
+                HStack(spacing: 6) {
+                    Text(wakeDay.formatted(date: .abbreviated, time: .omitted))
+                        .font(.subheadline.weight(.semibold))
+                    Text(isEdited ? "Edited" : "Detected")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(isEdited ? StrandPalette.accent : StrandPalette.textTertiary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(isEdited ? AnyShapeStyle(StrandPalette.accent.opacity(0.15)) : AnyShapeStyle(StrandPalette.surfaceInset),
+                                    in: Capsule())
+                }
                 Text("\(bed.formatted(date: .omitted, time: .shortened)) – \(wake.formatted(date: .omitted, time: .shortened))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
