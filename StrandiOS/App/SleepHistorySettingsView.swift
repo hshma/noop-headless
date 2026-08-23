@@ -10,8 +10,10 @@ struct SleepHistorySettingsView: View {
     @EnvironmentObject var model: AppModel
     @State private var sessions: [CachedSleepSession] = []
     @State private var editTarget: EditTarget?
-    @State private var recomputing = false
-    @State private var recomputeFeedback: String?
+    /// The `startTs` of the night currently being recomputed, for per-row spinner state.
+    @State private var recomputingStartTs: Int?
+    /// Per-row feedback text keyed by the same `startTs`, cleared after a few seconds.
+    @State private var recomputeFeedback: [Int: String] = [:]
 
     struct EditTarget: Identifiable {
         let id = UUID()
@@ -45,46 +47,13 @@ struct SleepHistorySettingsView: View {
                 }
             } else {
                 Section {
-                    Button {
-                        recomputing = true
-                        recomputeFeedback = nil
-                        Task {
-                            let report = await intelligence.recomputeMetricsForEditedNights()
-                            let pushed = await model.healthForceWriteBack?() ?? false
-                            recomputing = false
-                            if report.editedDays == 0 {
-                                recomputeFeedback = String(localized: "No edited nights to recompute.")
-                            } else if report.daysRecomputed == 0 {
-                                recomputeFeedback = String(localized: "Edited nights found, but no usable data under them to re-derive vitals from.")
-                            } else if pushed {
-                                recomputeFeedback = String(localized: "Metrics recomputed for \(report.daysRecomputed) edited nights and pushed to Health.")
-                            } else {
-                                recomputeFeedback = String(localized: "Metrics recomputed, but the Health write failed.")
-                            }
-                            sessions = await repo.allSleepSessions()
-                            try? await Task.sleep(nanoseconds: 3_000_000_000)
-                            recomputeFeedback = nil
-                        }
-                    } label: {
-                        if recomputing {
-                            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Recomputing…") }
-                        } else {
-                            Label("Recompute metrics", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                    }
-                    .disabled(recomputing)
-                    if let recomputeFeedback {
-                        Text(recomputeFeedback).font(.caption).foregroundStyle(StrandPalette.statusPositive)
-                    }
-                    Text("Re-derives stages, HRV, resting HR, respiratory rate and skin temperature for any night you corrected, using the same engines as nightly analysis.")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
-                Section {
                     ForEach(rows) { row in
                         sleepRow(row.session)
                     }
                 } header: {
-                    Text("Adjust bed and wake times. Edits are re-staged from raw and survive the next sync.")
+                    Text("Adjust bed and wake times. Edits are re-staged from raw and survive the next sync. Edited nights can be recomputed individually.")
+                } footer: {
+                    Text("Recompute re-derives stages, HRV, resting HR, respiratory rate and skin temperature for that night using the same engines as nightly analysis, then pushes to Health.")
                 }
             }
         }
@@ -109,28 +78,87 @@ struct SleepHistorySettingsView: View {
         let wake = Date(timeIntervalSince1970: TimeInterval(session.endTs))
         let mins = max(0, (session.endTs - session.effectiveStartTs) / 60)
         let length = mins >= 60 ? "\(mins/60)h \(mins%60)m" : "\(mins)m"
-        return HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(wakeDay.formatted(date: .abbreviated, time: .omitted))
-                        .font(.subheadline.weight(.semibold))
-                    Text(isEdited ? "Edited" : "Detected")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(isEdited ? StrandPalette.accent : StrandPalette.textTertiary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(isEdited ? AnyShapeStyle(StrandPalette.accent.opacity(0.15)) : AnyShapeStyle(StrandPalette.surfaceInset),
-                                    in: Capsule())
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(wakeDay.formatted(date: .abbreviated, time: .omitted))
+                            .font(.subheadline.weight(.semibold))
+                        Text(isEdited ? "Edited" : "Detected")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(isEdited ? StrandPalette.accent : StrandPalette.textTertiary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(isEdited ? AnyShapeStyle(StrandPalette.accent.opacity(0.15)) : AnyShapeStyle(StrandPalette.surfaceInset),
+                                        in: Capsule())
+                    }
+                    Text("\(bed.formatted(date: .omitted, time: .shortened)) – \(wake.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(length).font(.caption2).foregroundStyle(.tertiary)
                 }
-                Text("\(bed.formatted(date: .omitted, time: .shortened)) – \(wake.formatted(date: .omitted, time: .shortened))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(length).font(.caption2).foregroundStyle(.tertiary)
+                Spacer()
             }
-            Spacer()
-            Button("Edit") { editTarget = EditTarget(session: session) }
-                .buttonStyle(.bordered)
-                .accessibilityLabel(isEdited ? "Edit sleep times (edited)" : "Edit sleep times")
+            if isEdited {
+                HStack(spacing: 10) {
+                    if let feedback = recomputeFeedback[session.startTs] {
+                        Text(feedback)
+                            .font(.caption)
+                            .foregroundStyle(feedback.hasPrefix("Recomputed") ? Color.green : Color.red)
+                            .transition(.opacity)
+                    }
+                    Spacer()
+                    Button {
+                        recomputeNight(session)
+                    } label: {
+                        if recomputingStartTs == session.startTs {
+                            HStack(spacing: 4) { ProgressView().controlSize(.mini); Text("…") }
+                                .font(.footnote)
+                        } else {
+                            Label("Recompute", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.footnote.weight(.semibold))
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(recomputingStartTs != nil)
+                    .accessibilityLabel("Recompute metrics for this night")
+                    Button("Edit") { editTarget = EditTarget(session: session) }
+                        .buttonStyle(.bordered)
+                        .disabled(recomputingStartTs != nil)
+                        .accessibilityLabel(isEdited ? "Edit sleep times (edited)" : "Edit sleep times")
+                }
+            } else {
+                HStack {
+                    Spacer()
+                    Button("Edit") { editTarget = EditTarget(session: session) }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Edit sleep times")
+                }
+            }
+        }
+    }
+
+    /// Recompute vitals for ONE edited night. Determines the wake-day from the session's `endTs`
+    /// and delegates to the engine's targeted pipeline; on success triggers the HealthKit
+    /// force-write-back so the corrected values reach Health immediately.
+    private func recomputeNight(_ session: CachedSleepSession) {
+        recomputingStartTs = session.startTs
+        recomputeFeedback[session.startTs] = nil
+        Task {
+            let day = AnalyticsEngine.dayString(session.endTs, offsetSec: TimeZone.current.secondsFromGMT())
+            let ok = await intelligence.recomputeMetrics(forWakeDay: day)
+            var healthNote = ""
+            if ok {
+                let pushed = await model.healthForceWriteBack?() ?? false
+                healthNote = pushed ? "" : " (Health write failed)"
+            }
+            recomputingStartTs = nil
+            recomputeFeedback[session.startTs] = ok
+                ? String(localized: "Recomputed.\(healthNote)")
+                : String(localized: "No usable data under this night to re-derive vitals from.")
+            sessions = await repo.allSleepSessions()
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            recomputeFeedback[session.startTs] = nil
         }
     }
 

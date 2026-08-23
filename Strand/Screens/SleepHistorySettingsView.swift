@@ -9,8 +9,10 @@ struct SleepHistorySettingsView: View {
     @EnvironmentObject var model: AppModel
     @State private var sessions: [CachedSleepSession] = []
     @State private var editTarget: EditTarget?
-    @State private var recomputing = false
-    @State private var recomputeFeedback: String?
+    /// The `startTs` of the night currently being recomputed, for per-row spinner state.
+    @State private var recomputingStartTs: Int?
+    /// Per-row feedback text keyed by the same `startTs`, cleared after a few seconds.
+    @State private var recomputeFeedback: [Int: String] = [:]
 
     struct EditTarget: Identifiable {
         let id = UUID()
@@ -34,15 +36,6 @@ struct SleepHistorySettingsView: View {
         let session: CachedSleepSession
     }
 
-    /// The recompute card's blurb. Only iOS has an Apple Health surface to mention.
-    private var recomputeBlurb: LocalizedStringKey {
-        #if os(iOS)
-        "Re-derives stages, HRV, resting HR, respiratory rate and skin temperature for any night you corrected, using the same engines as the nightly analysis. Results sync to HealthKit on the next Health sync."
-        #else
-        "Re-derives stages, HRV, resting HR, respiratory rate and skin temperature for any night you corrected, using the same engines as the nightly analysis."
-        #endif
-    }
-
     var body: some View {
         ScreenScaffold(title: "Sleep history",
                        subtitle: "Adjust bed and wake times for any recorded night. Edits are re-staged from raw and survive the next sync.") {
@@ -60,58 +53,6 @@ struct SleepHistorySettingsView: View {
                     }
                 } else {
                     VStack(spacing: NoopMetrics.gap) {
-                        NoopCard(padding: NoopMetrics.cardPadding, tint: StrandPalette.accent) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("Recompute metrics for edited nights")
-                                    .font(StrandFont.subhead.weight(.semibold))
-                                    .foregroundStyle(StrandPalette.textPrimary)
-                                Text(recomputeBlurb)
-                                    .font(StrandFont.caption)
-                                    .foregroundStyle(StrandPalette.textSecondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Button {
-                                    recomputing = true
-                                    recomputeFeedback = nil
-                                    Task {
-                                        let report = await intelligence.recomputeMetricsForEditedNights()
-                                        #if os(iOS)
-                                        let pushed = await model.healthForceWriteBack?() ?? false
-                                        #endif
-                                        recomputing = false
-                                        if report.editedDays == 0 {
-                                            recomputeFeedback = String(localized: "No edited nights to recompute.")
-                                        } else if report.daysRecomputed == 0 {
-                                            recomputeFeedback = String(localized: "Edited nights found, but no usable data under them to re-derive vitals from.")
-                                        } else {
-                                            #if os(iOS)
-                                            recomputeFeedback = pushed
-                                                ? String(localized: "Metrics recomputed for \(report.daysRecomputed) edited nights and pushed to Health.")
-                                                : String(localized: "Metrics recomputed, but the Health write failed.")
-                                            #else
-                                            recomputeFeedback = String(localized: "Metrics recomputed for \(report.daysRecomputed) edited nights.")
-                                            #endif
-                                        }
-                                        sessions = await repo.allSleepSessions()
-                                        try? await Task.sleep(nanoseconds: 3_000_000_000)
-                                        recomputeFeedback = nil
-                                    }
-                                } label: {
-                                    if recomputing {
-                                        HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Recomputing…") }
-                                    } else {
-                                        Label("Recompute metrics", systemImage: "arrow.triangle.2.circlepath")
-                                    }
-                                }
-                                .buttonStyle(.noopPrimary)
-                                .disabled(recomputing)
-                                if let recomputeFeedback {
-                                    Text(recomputeFeedback)
-                                        .font(StrandFont.caption)
-                                        .foregroundStyle(StrandPalette.statusPositive)
-                                        .transition(.opacity)
-                                }
-                            }
-                        }
                         ForEach(rows) { row in
                             sleepRow(row.session)
                         }
@@ -166,7 +107,30 @@ struct SleepHistorySettingsView: View {
                         .foregroundStyle(StrandPalette.textTertiary)
                 }
                 HStack(spacing: 10) {
+                    if let feedback = recomputeFeedback[session.startTs] {
+                        Text(feedback)
+                            .font(StrandFont.caption)
+                            .foregroundStyle(recomputeFeedback[session.startTs]?.hasPrefix("Recomputed") == true
+                                             ? StrandPalette.statusPositive : StrandPalette.statusCritical)
+                            .transition(.opacity)
+                    }
                     Spacer()
+                    if isEdited {
+                        Button {
+                            recomputeNight(session)
+                        } label: {
+                            if recomputingStartTs == session.startTs {
+                                HStack(spacing: 4) { ProgressView().controlSize(.mini); Text("…") }
+                                    .font(StrandFont.footnote)
+                            } else {
+                                Label("Recompute", systemImage: "arrow.triangle.2.circlepath")
+                                    .font(StrandFont.footnote.weight(.semibold))
+                            }
+                        }
+                        .buttonStyle(LiquidPressStyle())
+                        .disabled(recomputingStartTs != nil)
+                        .accessibilityLabel("Recompute metrics for this night")
+                    }
                     Button {
                         editTarget = EditTarget(session: session)
                     } label: {
@@ -177,6 +141,38 @@ struct SleepHistorySettingsView: View {
                     .accessibilityLabel(isEdited ? "Edit sleep times (edited)" : "Edit sleep times")
                 }
             }
+        }
+    }
+
+    /// Recompute vitals for ONE edited night. Determines the wake-day from the session's `endTs`
+    /// and delegates to the engine's targeted pipeline; on success triggers the iOS HealthKit
+    /// force-write-back so the corrected values reach Health immediately.
+    private func recomputeNight(_ session: CachedSleepSession) {
+        recomputingStartTs = session.startTs
+        recomputeFeedback[session.startTs] = nil
+        Task {
+            let day = AnalyticsEngine.dayString(session.endTs, offsetSec: TimeZone.current.secondsFromGMT())
+            let ok = await intelligence.recomputeMetrics(forWakeDay: day)
+            #if os(iOS)
+            var healthNote = ""
+            if ok {
+                let pushed = await model.healthForceWriteBack?() ?? false
+                healthNote = pushed ? "" : " (Health write failed)"
+            }
+            #endif
+            recomputingStartTs = nil
+            #if os(iOS)
+            recomputeFeedback[session.startTs] = ok
+                ? String(localized: "Recomputed.\(healthNote)")
+                : String(localized: "No usable data under this night to re-derive vitals from.")
+            #else
+            recomputeFeedback[session.startTs] = ok
+                ? String(localized: "Recomputed.")
+                : String(localized: "No usable data under this night to re-derive vitals from.")
+            #endif
+            sessions = await repo.allSleepSessions()
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            recomputeFeedback[session.startTs] = nil
         }
     }
 
@@ -286,5 +282,3 @@ private struct SleepHistoryEditorSheet: View {
         }
     }
 }
-
-

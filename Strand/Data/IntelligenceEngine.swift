@@ -2672,6 +2672,48 @@ final class IntelligenceEngine: ObservableObject {
         return report
     }
 
+    /// Recompute vitals for ONE wake-day (identified by its local-day string, e.g. "2026-08-23").
+    /// Same pipeline as the bulk `recomputeMetricsForEditedNights`, scoped to a single day — used
+    /// by the per-night recompute buttons in Settings › Sleep history. Returns false when the day
+    /// has no userEdited sessions or no usable raw data under it.
+    func recomputeMetrics(forWakeDay day: String) async -> Bool {
+        guard let store = await repo.storeHandle() else { return false }
+        let computedId = deviceId + "-noop"
+        let deepWindow = UserDefaults.standard.string(forKey: UnitPrefs.hrvWindowKey) == HrvWindow.deep.rawValue
+        let tz = TimeZone.current.secondsFromGMT()
+        let nowTs = Int(Date().timeIntervalSince1970)
+
+        let editedRows = (try? await store.sleepSessions(deviceId: computedId, from: 0, to: nowTs, limit: 4000))?
+            .filter { $0.userEdited && AnalyticsEngine.dayString($0.endTs, offsetSec: tz) == day } ?? []
+        guard !editedRows.isEmpty else { return false }
+
+        let baseDaily: DailyMetric
+        if let existing = (try? await store.dailyMetrics(deviceId: computedId, from: day, to: day))?.first {
+            baseDaily = existing
+        } else {
+            let totalSleep = editedRows.reduce(0.0) { $0 + Double($1.endTs - $1.effectiveStartTs) / 60.0 }
+            baseDaily = DailyMetric(day: day, totalSleepMin: totalSleep, efficiency: nil, deepMin: nil, remMin: nil, lightMin: nil, disturbances: nil, restingHr: nil, avgHrv: nil, recovery: nil, strain: nil, exerciseCount: nil)
+        }
+
+        let detected = (try? await store.sleepSessions(deviceId: computedId, from: 0, to: nowTs, limit: 4000))?
+            .filter { AnalyticsEngine.dayString($0.endTs, offsetSec: tz) == day && !$0.userEdited } ?? []
+
+        let nightlySkin: Double? = (try? await store.metricSeries(deviceId: computedId, key: "skin_temp_mean", from: day, to: day))?.first?.value
+
+        guard let recomputed = await recomputeVitalsForEditedDay(
+            day: day, editedRows: editedRows, detected: detected,
+            baseDaily: baseDaily, nightlySkin: nightlySkin,
+            store: store, deepHrvWindow: deepWindow
+        ) else { return false }
+
+        _ = try? await store.upsertDailyMetrics([recomputed.daily], deviceId: computedId)
+        if let skin = recomputed.nightlySkin {
+            _ = try? await store.upsertMetricSeries([MetricPoint(day: day, key: "skin_temp_mean", value: skin)], deviceId: computedId)
+        }
+        await repo.refresh()
+        return true
+    }
+
     /// The user's habitual midsleep (local time-of-day seconds), or nil under `habitualMinDays` of
     /// history (cold-start). Reads the stored sleep sessions (imported + computed) over the window, makes
     /// one `HistoryBlock` per session , start/end are the EFFECTIVE (edited) bounds so a corrected bedtime
