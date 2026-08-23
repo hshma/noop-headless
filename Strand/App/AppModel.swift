@@ -1497,6 +1497,11 @@ final class AppModel: ObservableObject {
     func evaluateSmartWake() {
         guard behavior.smartWakeEnabled, behavior.smartAlarmEnabled else { return }
         guard live.connected else { return }
+        // BLE safety contract: never inject a haptics write into an active historical offload —
+        // a mid-drain command is suspected of wedging the strap's transfer engine (2026-08-23
+        // silent-offload report). A missed window costs one early wake; a wedged offload costs
+        // the whole night's sync.
+        guard !live.backfilling else { return }
         let now = Date()
         guard let target = Self.nextSmartAlarmDate(minutes: behavior.smartAlarmMinutes,
                                                    weekdays: behavior.smartAlarmWeekdays, from: now) else { return }
