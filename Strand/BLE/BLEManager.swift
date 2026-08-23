@@ -4989,7 +4989,12 @@ extension BLEManager: @preconcurrency CBCentralManagerDelegate {
         backfillTimeout?.cancel()
         backfillTimeout = nil
         backfillFrameQueue.removeAll()
-        backfillDraining = false
+        // Drain latch: deliberately NOT reset here. A drain task suspended inside `await ingest` when
+        // the link dropped would race a fresh session's first frames if a new drain spawned beside it
+        // (START/data/END assembly reordered). The surviving task self-terminates on the emptied queue
+        // above (`while !backfillFrameQueue.isEmpty` + the `!backfilling` break), setting the latch
+        // false itself — so the next session's frames always drain through ONE task, in arrival order.
+        // backfillDraining = false
         uploadTimer?.cancel()
         uploadTimer = nil
         backfillTimer?.cancel()
