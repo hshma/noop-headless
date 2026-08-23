@@ -801,9 +801,18 @@ final class IntelligenceEngine: ObservableObject {
             // diagnostic carried on `skippedDayLines`.
             var dayScanCacheLocal = inDayScanCache
             var dayCacheReused = 0
-            for offset in 0..<maxDays {
-                let dayStart = nowLocalMidnight - offset * 86_400
-                let day = AnalyticsEngine.dayString(dayStart, offsetSec: tzOffset)
+            // Every day key this walk produced, in order — reused by the post-loop cache prune so IT
+            // also respects per-day DST offsets instead of re-deriving with today's offset.
+            var walkedDayKeys: [String] = []
+            var dayStart = nowLocalMidnight
+            for _ in 0..<maxDays {
+                // This day's OWN GMT offset (#dst-bucketing): DST shifts land at 02:00/03:00 local, so a
+                // NOON sample of the civil day `dayStart` begins always carries that day's true offset.
+                // Using today's offset for past days shifted every pre-transition day's bucket ±1 h
+                // (steps/HR leaking across the boundary, late-evening sleeps attributed to the next day).
+                let dayOffset = TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: TimeInterval(dayStart + 12 * 3_600)))
+                let day = AnalyticsEngine.dayString(dayStart, offsetSec: dayOffset)
+                walkedDayKeys.append(day)
                 // Read a generous window around the night that ends on `day`; the stager finds the span.
                 let from = dayStart - 30 * 3_600
                 // Sleep read-window END — see `sleepReadWindowEnd`.
@@ -1052,7 +1061,7 @@ final class IntelligenceEngine: ObservableObject {
                                                      skinTempWornToleranceSec: skinWornToleranceSec,   // #1467
                                                      spo2: spo2,                   // #93
                                                      profile: up, baselines: baselines1, maxHROverride: maxHR,
-                                                     tzOffsetSeconds: tzOffset, wristOff: wristOff,
+                                                     tzOffsetSeconds: dayOffset, wristOff: wristOff,
                                                      sleepNeedHours: sleepNeedHours,
                                                      sleepConsistency: sleepConsistency,
                                                      habitualMidsleepSec: habitualMidsleepSec,
@@ -1290,11 +1299,17 @@ final class IntelligenceEngine: ObservableObject {
                 // days `continue`d above and never reach here, so the cache only ever holds fresh scans.
                 if let key = dayCacheKey { dayScanCacheLocal[day] = (key: key, scan: scan) }
                 out.append(scan)
+
+                // Step back ONE CIVIL-LOCAL-DAY: sample noon of the previous calendar day and floor it
+                // with THAT day's own offset (#dst-bucketing) — never assume a fixed 86_400 step.
+                let prevNoonTs = dayStart - 12 * 3_600
+                dayStart = Self.midnightLocal(
+                    prevNoonTs,
+                    offsetSec: TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: TimeInterval(prevNoonTs))))
             }
-            // #1005: prune the reuse cache to the current 21-day window (the oldest day ages out at
-            // midnight) and carry a one-line reuse diagnostic on the same channel as the skipped-day lines.
-            let dayCacheWindow = Set((0..<maxDays).map {
-                AnalyticsEngine.dayString(nowLocalMidnight - $0 * 86_400, offsetSec: tzOffset) })
+            // #1005: prune the reuse cache to the walked window (oldest day ages out at midnight) and
+            // carry a one-line reuse diagnostic on the same channel as the skipped-day lines.
+            let dayCacheWindow = Set(walkedDayKeys)
             dayScanCacheLocal = dayScanCacheLocal.filter { dayCacheWindow.contains($0.key) }
             skippedDayLines.append("analyzeRecent dayCache reused=\(dayCacheReused)/\(maxDays) "
                                    + "size=\(dayScanCacheLocal.count)")
