@@ -47,6 +47,10 @@ final class HealthKitBridge: ObservableObject {
     /// the next app open even though the newly-banked rows were already available locally.
     private var writeBackPending = false
     private var writeBackPendingForce = false
+    /// A full two-way `sync()` collided with an in-flight pass and was coalesced. Serviced by
+    /// `finishHealthPass` as a REAL sync (read + write), not the write-only reconciliation a bare
+    /// `writeBackPending` produces — otherwise the Health→store read half of that call was dropped.
+    private var syncPending = false
     /// The most recent failure surfaced by `sync` / `writeBack`. Cleared on a successful run. UI binds
     /// here so an Apple Health auth revoke, quota hit, or invalid sample is visible instead of silent.
     @Published private(set) var lastError: String?
@@ -503,9 +507,12 @@ final class HealthKitBridge: ObservableObject {
         // scenePhase / background paths re-run and cover the window.
         // if isStrapBackfilling() { return false }
         guard !syncing else {
-            // A full sync includes write-back. If new strap data is landing concurrently, guarantee one
-            // final write-only reconciliation after the current owner releases the bridge.
+            // A full sync includes write-back AND the Health→store read aggregation. Coalesce into a
+            // full re-sync after the current owner releases the bridge — marking only the write-back
+            // pending here silently dropped this call's READ half (the observer/scenePhase cadence
+            // was left to paper over it).
             writeBackPending = true
+            syncPending = true
             return false
         }
         syncing = true
@@ -807,6 +814,14 @@ final class HealthKitBridge: ObservableObject {
     /// (rather than recursing in the defer) guarantees the current pass has fully returned first.
     private func finishHealthPass() {
         syncing = false
+        // A coalesced full sync outranks a plain write-back: service it as a real two-way pass.
+        if syncPending {
+            syncPending = false
+            writeBackPending = false
+            writeBackPendingForce = false
+            Task { _ = await sync(days: 14) }
+            return
+        }
         guard writeBackPending else { return }
         let wasForce = writeBackPendingForce
         writeBackPending = false
