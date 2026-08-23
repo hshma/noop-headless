@@ -786,8 +786,8 @@ final class IntelligenceEngine: ObservableObject {
         }
         let inDayScanCache = dayScanCache
 
-        let (scanned, skippedDayLines, updatedDayScanCache):
-            ([DayScan], [String], [String: (key: String, scan: DayScan)]) = await Task.detached(priority: .utility) {
+        let (scanned, skippedDayLines, updatedDayScanCache, skippedDayKeys):
+            ([DayScan], [String], [String: (key: String, scan: DayScan)], Set<String>) = await Task.detached(priority: .utility) {
             var out: [DayScan] = []
             // Days skipped below (too few HR samples) never get a DayScan, so this diagnostic can't ride
             // along on one; carried out alongside `out` and replayed through `diagnosticSink` on the main
@@ -807,6 +807,9 @@ final class IntelligenceEngine: ObservableObject {
             // Every day key this walk produced, in order — reused by the post-loop cache prune so IT
             // also respects per-day DST offsets instead of re-deriving with today's offset.
             var walkedDayKeys: [String] = []
+            // Days this pass SKIPPED (e.g. <200 HR rows) — the eviction diff must not delete their
+            // still-valid persisted scores: "couldn't score now" is not "no longer produced".
+            var skippedDayKeys: Set<String> = []
             var dayStart = nowLocalMidnight
             for _ in 0..<maxDays {
                 // This day's OWN GMT offset (#dst-bucketing): DST shifts land at 02:00/03:00 local, so a
@@ -878,6 +881,7 @@ final class IntelligenceEngine: ObservableObject {
 
                 let hr = (try? await store.hrSamples(deviceId: owner, from: from, to: to, limit: 200_000)) ?? []
                 guard hr.count >= 200 else {
+                    skippedDayKeys.insert(day)
                     skippedDayLines.append("sleep day=\(day) SKIPPED hrSamples=\(hr.count) (need ≥200)")
                     continue
                 }
@@ -1316,7 +1320,7 @@ final class IntelligenceEngine: ObservableObject {
             dayScanCacheLocal = dayScanCacheLocal.filter { dayCacheWindow.contains($0.key) }
             skippedDayLines.append("analyzeRecent dayCache reused=\(dayCacheReused)/\(maxDays) "
                                    + "size=\(dayScanCacheLocal.count)")
-            return (out, skippedDayLines, dayScanCacheLocal)
+            return (out, skippedDayLines, dayScanCacheLocal, skippedDayKeys)
         }.value
         // #1005: write the loop's updated reuse cache back to the (main-actor) stored property. The pass ran
         // to completion above (`.value` awaited), so there is no concurrent access.
@@ -1924,7 +1928,11 @@ final class IntelligenceEngine: ObservableObject {
         // WhoopDao.replaceComputedScoreWindow empty guard.
         if !dailies.isEmpty {
             let freshKeys = Set(dailies.map { $0.day })
+            // #dst/owner-flip guard: a day this pass SKIPPED (thin HR, unresolved owner) kept its old
+            // computed row deliberately — eviction is for keys the pass no longer PRODUCES, not for
+            // days it couldn't re-derive right now.
             let existingWindow = (try? await store.dailyMetrics(deviceId: computedId, from: oldestDay, to: newestDay)) ?? []
+                .filter { !skippedDayKeys.contains($0.day) }
             for stale in existingWindow where !freshKeys.contains(stale.day) {
                 _ = try? await store.deleteDailyMetrics(deviceId: computedId, from: stale.day, to: stale.day)
             }
