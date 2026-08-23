@@ -51,7 +51,7 @@ struct SleepHistorySettingsView: View {
                         sleepRow(row.session)
                     }
                 } header: {
-                    Text("Adjust bed and wake times. Edits are re-staged from raw and survive the next sync. Edited nights can be recomputed individually.")
+                    Text("Adjust bed and wake times. Edits are re-staged from raw and survive the next sync.")
                 } footer: {
                     Text("Recompute re-derives stages, HRV, resting HR, respiratory rate and skin temperature for that night using the same engines as nightly analysis, then pushes to Health.")
                 }
