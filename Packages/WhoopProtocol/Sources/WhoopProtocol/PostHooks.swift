@@ -229,6 +229,13 @@ func registerPostHooks() {
 
     postHooks["raw_data"] = { fb, frame, length, schema in
         guard let length = length else { return }
+        // A malformed COMMAND_RESPONSE-shaped frame routed here with length < 7 would derive a
+        // negative dataLen; fall back to the unknown region instead of feeding a negative sentinel
+        // into variant lookup.
+        guard length >= 7 else {
+            fb.region(21, length, "sensor payload (short/alt subtype)", "unknown")
+            return
+        }
         let spec = schema.packet(forType: Int(frame[4]))
         let dataLen = length - 7
         guard let variant = spec?.variants[String(dataLen)] else {

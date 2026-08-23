@@ -328,7 +328,9 @@ public final class FrameRouter {
         guard frame.count > 2 else { return nil }
         let length = Int(frame[1]) | (Int(frame[2]) << 8)        // crc32 starts here
         let start = whoop4InnerOffset + 5                        // skip type,seq,cmd,origin_seq,result
-        guard length <= frame.count, start < length else { return nil }
+        // length must leave room for the 4-byte crc32 trailer too — a truncated frame whose declared
+        // length exceeds reality is rejected here rather than sliced by accident.
+        guard length + 4 <= frame.count, start < length else { return nil }
         let printable = frame[start..<length].filter { $0 >= 32 && $0 < 127 }
         return String(decoding: printable, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -354,7 +356,9 @@ public final class FrameRouter {
         guard frame.count > 2 else { return nil }
         let length = Int(frame[1]) | (Int(frame[2]) << 8)        // crc32 starts here
         let start = whoop4InnerOffset + 5                        // skip type,seq,cmd,origin_seq,result
-        guard length <= frame.count, start < length else { return nil }
+        // length must leave room for the 4-byte crc32 trailer too — a truncated frame whose declared
+        // length exceeds reality is rejected here rather than sliced by accident.
+        guard length + 4 <= frame.count, start < length else { return nil }
         return Array(frame[start..<length])
     }
 

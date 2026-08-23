@@ -566,6 +566,22 @@ dying with them, holding `backfilling=true`, which kept §3.12 deferring ALL Hea
 Merge guard: upstream owns both call sites and the watchdog — if reshaped, re-add the backgrounded
 window distinction and the zero-progress arm.
 
+### 3.28 Audit hardening rounds (fork, 2026-08-23)
+Full four-agent audit of the NOOPiOS build surface (concurrency/lifecycle, crashers, store/SQL,
+analytics math) produced 24 findings; 19 inherited from upstream, ~5 fork-introduced (all fixed:
+SmartWake self-baseline, BackgroundSync expiration starvation, import-slot clobber). Post-audit
+correctness rounds landed:
+- **Round 2** (#dst-bucketing `d0a7c7c3`, drain-latch `f210ca10`, heal-clear race `fea6f8ce`,
+  sync read-half coalesce `ba0499f2`, eviction-vs-skipped-days `7f086156`, unconditional planBank
+  `b224b076`).
+- **Round 3 defensive bundle**: Framing sub-minimum SOF resync, FrameRouter crc32-trailer room guard
+  on both payload slicers, PostHooks negative-dataLen fallback, battery-probe slice floor,
+  SleepStager.mergePeriods source-identity fix (bridges could stitch two active periods under a
+  stale stage label), Oura DC accumulator clamp.
+Merge guards: hrFingerprint now coalesces ppgHrSample (`f457eece`) — upstream reshaping it must keep
+the union; watermark advance gated on write success (`ff35a087`); tombstone written only after a
+confirmed delete (`8ac4253e`). All three change upstream-owned semantics deliberately.
+
 ## 4. Apple Health write-back (outbound) reference
 
 Everything below is in `StrandiOS/Health/HealthKitBridge.swift` (line numbers approximate at time of

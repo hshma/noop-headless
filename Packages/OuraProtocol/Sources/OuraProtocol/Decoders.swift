@@ -341,6 +341,10 @@ public enum OuraDecoders {
             let v = Int(Int8(bitPattern: b[i]))
             let mag = abs(v) << scale
             acc += (v < 0) ? -mag : mag
+            // Clamp the running DC accumulator to the ADC's plausible domain: a long hostile record of
+            // maximal deltas would otherwise grow unbounded-by-construction (Int64 saves it from trap,
+            // but a nonsense magnitude is still a nonsense magnitude).
+            acc = max(-1_048_576, min(1_048_576, acc))
             // Same per-sample position as 0x6F (see #1070): this record is multi-sample too, and its
             // samples reach the same `(deviceId, ts)`-keyed table, so they collide the same way.
             out.append(OuraSpO2(ringTimestamp: rec.ringTimestamp, value: acc, unit: "dc_raw", index: out.count))

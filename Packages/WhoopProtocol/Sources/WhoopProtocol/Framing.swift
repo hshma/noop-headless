@@ -282,6 +282,13 @@ public final class Reassembler {
             case .whoop5:
                 total = (Int(buf[head + 2]) | (Int(buf[head + 3]) << 8)) + 8
             }
+            if total < (family == .whoop5 ? 12 : 8) {
+                // Sub-minimum declared frame (a spurious 0xAA followed by zero length bytes): treat as
+                // garbage SOF and resync, instead of emitting a runt "frame" that only downstream
+                // CRC/size checks happen to reject today.
+                head += 1
+                continue
+            }
             if total > Reassembler.maxFrameBytes {
                 // Impossibly large declared length → this 0xAA is garbage. Drop it and resync to the
                 // next SOF instead of stalling the live stream until a reconnect.

@@ -16,6 +16,10 @@ public enum ExtendedBatteryProbe {
     /// undecoded stub, so a decoded voltage there would be a guess presented as fact.
     public static func format(frame: [UInt8], cmdOff: Int, isWhoop5: Bool, prevPayloadHex: String?) -> (text: String, payloadHex: String?) {
         let fam = isWhoop5 ? "WHOOP 5/MG" : "WHOOP 4.0"
+        // Explicit floor: payEnd must be a real index boundary, never negative arithmetic.
+        guard frame.count >= cmdOff + 5 else {
+            return (text: "\(fam) opcode 98 reply too short to decode (\(frame.count) bytes)", payloadHex: nil)
+        }
         let payStart = cmdOff + 1
         let payEnd = frame.count - 4
         let hasPayload = payEnd > payStart

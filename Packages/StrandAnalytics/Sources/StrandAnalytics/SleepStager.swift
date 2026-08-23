@@ -433,27 +433,35 @@ public enum SleepStager {
         var pending = periods
         let thresholdS = mergeMinutes * 60
         var merged: [Period] = []
+        // Parallel to `merged`: the ORIGINAL pending index each merged entry came from. Comparisons and
+        // pops must use this identity — `pending[i-1]` can silently diverge from `merged.last` once a
+        // short run was absorbed forward (its slot mutated / skipped), and a divergent read could stitch
+        // two active periods together under the WRONG stage label.
+        var mergedSrc: [Int] = []
         var i = 0
         while i < pending.count {
             let current = pending[i]
             let tooShort = (current.end - current.start) < thresholdS
-            if !tooShort { merged.append(current); i += 1; continue }
+            if !tooShort { merged.append(current); mergedSrc.append(i); i += 1; continue }
 
-            let hasPrev = i > 0 && !merged.isEmpty
+            let hasPrev = !merged.isEmpty
             let hasNext = i + 1 < pending.count
-            let bridgesSame = hasPrev && hasNext && pending[i - 1].stage == pending[i + 1].stage
+            let bridgesSame = hasPrev && hasNext && pending[mergedSrc.last!].stage == pending[i + 1].stage
 
             if bridgesSame {
-                let prev = merged.removeLast()
-                merged.append(Period(stage: prev.stage, start: prev.start, end: pending[i + 1].end))
+                let srcIdx = mergedSrc.last!
+                let prevStart = merged.last!.start
+                merged.removeLast(); mergedSrc.removeLast()
+                merged.append(Period(stage: pending[srcIdx].stage, start: prevStart, end: pending[i + 1].end))
+                mergedSrc.append(srcIdx)
                 i += 2
             } else if hasNext {
                 pending[i + 1] = Period(stage: pending[i + 1].stage,
                                         start: current.start, end: pending[i + 1].end)
                 i += 1
             } else if hasPrev {
-                let prev = merged.removeLast()
-                merged.append(Period(stage: prev.stage, start: prev.start, end: current.end))
+                let prev = merged.last!
+                merged[merged.count - 1] = Period(stage: prev.stage, start: prev.start, end: current.end)
                 i += 1
             } else {
                 i += 1

@@ -52,6 +52,16 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
   Apple Health write indefinitely. Automatic passes now cover the recent 8 nights while backgrounded
   (21 when foregrounded, and for explicit edit/import/recompute paths), and an offload that has
   received zero data is cut after 25 seconds so Health writes resume immediately.
+- **Correctness sweep across the analysis and sync core.** A four-track audit of everything the
+  shipped build compiles surfaced two dozen latent defects; the substantive ones are fixed: sleep
+  days are now bucketed by each day's own UTC offset (a DST changeover no longer shifts past nights
+  by an hour), a reconnect can no longer interleave two history-drain tasks out of order, a re-heal
+  request raised mid-pass survives, a sync that collided with another pass keeps its read half, a
+  day skipped for thin data no longer gets its existing scores evicted, duplicate ring re-serves are
+  adjudicated for completeness on every path (not just behind an experimental flag), the nightly
+  watermark only advances when this pass's writes actually landed, and deleting an already-gone
+  night can no longer persist a phantom suppression window. A defensive bundle hardens six
+  wire-buffer slices against malformed frames.
 - **Smart wake (experimental).** Opt in inside Settings › Alarms and NOOP watches your live heart
   rate during a window before your wake time, buzzing the strap early when you are not in a
   deep-like stretch — the Fitbit-style light-sleep alarm. Heart-rate-only and approximate by design;
