@@ -495,6 +495,19 @@ Sleep edits re-staged stages (`restageFromRaw`/`SleepWindowReclip`) and fixed `s
 - UI: `SleepHistorySettingsView` (both macOS `ScreenScaffold/NoopCard` + iOS `List`) top card “Recompute metrics for edited nights” (`arrow.triangle.2.circlepath`) → `await intelligence.recomputeMetricsForEditedNights()` (returns a `RecomputeReport`: `editedDays` / `daysRecomputed`, surfaced honestly — “no edited nights”, “no usable data”, or the recomputed count; macOS never claims a Health push) → `healthForceWriteBack` (`forceWriteBackAfterNewData` bypassing 30 s throttle, `days: 30`, force propagated through `finishHealthPass`/`writeBackPendingForce`) so Health’s next `writeVitals` (still `wake-30m`, `AppleStyleRestingHR` for Health RHR) lands the new `avgSdnn ?? avgHrv`/`respRate`/`skinMean` immediately.
 - **Merge-guard — edited-day precedence in `writeVitals`:** the dailies union is normally *imported overrides computed*, but a day holding a `userEdited` session keeps its COMPUTED row (that row is what this recompute wrote); without this the imported CSV daily would silently discard the correction at Health-write time. Same rule as the `sleepsByStart` userEdited preference; both must survive a merge.
 
+### 3.24 Alarm readback decode: two-flag-byte layout (fork fix, 2026-08-22)
+Field capture on fw 41.17.6.0: GET_ALARM_TIME answers `[01 01][u32 LE epoch]…` — TWO leading flag
+bytes, epoch at offset **2**. The decoder only knew offsets 1 and 0, so every readback decoded the
+second flag byte into the epoch → year **2043** → #34's "register corrupted / needs a reset" warning
+and a daily-growing rejectStreak, while the strap had stored and fired the alarm correctly all along
+(user-confirmed: works every day). Fix (`FrameRouter.armedAlarmEpoch`, pure): candidate list over
+offsets {2 when `01 01` prefix, 1 when `01` prefix, 0 bare}, plausibility-gated; an optional
+`sentEpoch` (what we armed) makes the ±120 s-nearest candidate win over shape order;
+`readbackReportsNoAlarm` mirrors the offset-2 sentinel. Log line says **VERIFIED** when readback ≈ sent.
+Merge guard: upstream owns this file — if a merge reshapes the decoder, re-check the two-flag-byte
+fixture in `AlarmReadbackDecodeTests` still pins the true epoch (1787492700). Upstream #34 likely
+reproduces as this parse bug on current firmware, not register corruption.
+
 ---
 
 ## 4. Apple Health write-back (outbound) reference

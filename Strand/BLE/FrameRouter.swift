@@ -152,14 +152,21 @@ public final class FrameRouter {
                     // plausibility-gated) and an unrecognised payload still logs its raw hex - which is
                     // exactly as diagnostic. Labelled "strap reports", not "verified" (one firmware's
                     // answer format must never mislead a triage).
-                    if let epoch = Self.armedAlarmEpoch(in: frame) {
+                    let sentEpoch = UserDefaults.standard.object(forKey: "alarm.lastArmSentEpoch") as? Int
+                    if let epoch = Self.armedAlarmEpoch(in: frame, sentEpoch: sentEpoch) {
                         // #34: log the RAW response bytes alongside the decoded epoch (previously only the
                         // decode-FAILURE branch below carried them). A successful-but-mismatched decode — the
                         // strap reporting a plausible epoch that never matches what we armed, the corrupted-
                         // register signature — needs the raw frame to tell a genuinely-stored stale alarm from
                         // a misdecode of a fixed response field. Log-only; the decode/behaviour is unchanged.
+                        // When the readback matches what WE armed, say "verified" — on fw 41.17.6.0 this is
+                        // the normal path (the two-flag-byte layout misdecoded as year-2043 before the
+                        // offset-2 shape existed), not a hardware quirk.
                         let raw = Self.commandResponsePayloadHex(in: frame) ?? "empty"
-                        state.append(log: "Alarm: strap reports armed for \(Self.alarmLocalTime(epoch: epoch)) (epoch \(epoch)) [raw \(raw)]")
+                        let verified = sentEpoch.map { abs(Int(epoch) - $0) <= 120 } ?? false
+                        state.append(log: verified
+                            ? "Alarm: strap VERIFIED armed for \(Self.alarmLocalTime(epoch: epoch)) (epoch \(epoch)) [raw \(raw)]"
+                            : "Alarm: strap reports armed for \(Self.alarmLocalTime(epoch: epoch)) (epoch \(epoch)) [raw \(raw)]")
                         // #34: persist what the strap reports so the debug export can show sent-vs-reported.
                         let d = UserDefaults.standard
                         d.set(Int(epoch), forKey: "alarm.lastReportedEpoch")
@@ -375,12 +382,22 @@ public final class FrameRouter {
     }
 
     /// Extract the armed-alarm epoch from a GET_ALARM_TIME (cmd 67) COMMAND_RESPONSE, defensively.
-    /// The WHOOP 4.0 response layout is UNDOCUMENTED, so this tries the two shapes the firmware could
-    /// plausibly answer with - the SET_ALARM_TIME mirror (`[form 0x01][u32 LE epoch]…`, matching the
-    /// 9-byte payload we arm with) first, then a bare leading u32 LE - and accepts a candidate only when
-    /// it passes `isPlausibleAlarmEpoch`. Anything else returns nil and the caller logs raw hex instead.
+    /// The WHOOP 4.0 response layout is UNDOCUMENTED, so this tries the shapes firmware could
+    /// plausibly answer with - newest first - accepting a candidate only when it passes
+    /// `isPlausibleAlarmEpoch`. Anything else returns nil and the caller logs raw hex instead.
     /// Pure and CoreBluetooth-free so golden tests pin it (AlarmReadbackDecodeTests).
-    nonisolated static func armedAlarmEpoch(in frame: [UInt8]) -> UInt32? {
+    ///
+    /// Shapes, tried in order:
+    ///  1. TWO leading 0x01 bytes (`[01 01][u32 LE epoch]…`) — the field layout observed on fw
+    ///     41.17.6.0 (2026-08-22 capture): reading the epoch at offset 1 there consumed the second
+    ///     flag byte and decoded year **2043**, feeding #34's false "register corrupted" warning while
+    ///     the strap had stored the arm correctly all along (it fired daily). Offset 2 is the epoch.
+    ///  2. SET-mirror (`[form 0x01][u32 LE epoch]…`, matching the 9-byte payload we arm with).
+    ///  3. Bare leading u32 LE.
+    /// When `sentEpoch` is supplied (what WE armed last), a candidate within ±120 s of it always wins
+    /// over shape order - knowledge we already hold beats layout guessing - and ties/absence fall back
+    /// to the order above.
+    nonisolated static func armedAlarmEpoch(in frame: [UInt8], sentEpoch: Int? = nil) -> UInt32? {
         guard let payload = commandResponsePayload(in: frame) else { return nil }
         func u32le(at i: Int) -> UInt32? {
             guard payload.count >= i + 4 else { return nil }
@@ -389,9 +406,23 @@ public final class FrameRouter {
                 | (UInt32(payload[i + 2]) << 16)
                 | (UInt32(payload[i + 3]) << 24)
         }
-        if payload.first == 0x01, let e = u32le(at: 1), isPlausibleAlarmEpoch(e) { return e }
-        if let e = u32le(at: 0), isPlausibleAlarmEpoch(e) { return e }
-        return nil
+        var candidates: [(offset: Int, epoch: UInt32)] = []
+        if payload.count >= 2, payload[0] == 0x01, payload[1] == 0x01,
+           let e = u32le(at: 2), isPlausibleAlarmEpoch(e) {
+            candidates.append((2, e))
+        }
+        if payload.first == 0x01, let e = u32le(at: 1), isPlausibleAlarmEpoch(e) {
+            candidates.append((1, e))
+        }
+        if let e = u32le(at: 0), isPlausibleAlarmEpoch(e) {
+            candidates.append((0, e))
+        }
+        if let sentEpoch,
+           let best = candidates.min(by: { abs(Int($0.epoch) - sentEpoch) < abs(Int($1.epoch) - sentEpoch) }),
+           abs(Int(best.epoch) - sentEpoch) <= 120 {
+            return best.epoch
+        }
+        return candidates.first?.epoch
     }
 
     /// True when a GET_ALARM_TIME readback explicitly reports NO alarm stored — the epoch field decodes
@@ -409,6 +440,9 @@ public final class FrameRouter {
                 | (UInt32(payload[i + 2]) << 16)
                 | (UInt32(payload[i + 3]) << 24)
         }
+        // Two leading flag bytes (fw 41.17.6.0 shape, see armedAlarmEpoch): the epoch field sits at
+        // offset 2, so the disarmed sentinel reads there.
+        if payload.count >= 2, payload[0] == 0x01, payload[1] == 0x01, let e = u32le(at: 2) { return e == 0 }
         if payload.first == 0x01, let e = u32le(at: 1) { return e == 0 }
         if let e = u32le(at: 0) { return e == 0 }
         return false

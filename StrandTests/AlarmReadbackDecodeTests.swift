@@ -46,6 +46,36 @@ final class AlarmReadbackDecodeTests: XCTestCase {
         XCTAssertEqual(FrameRouter.armedAlarmEpoch(in: frame), 1_750_990_944)
     }
 
+    // MARK: - Two-flag-byte layout (fw 41.17.6.0 field capture, 2026-08-22)
+
+    /// The EXACT readback this strap answers with every arm: `01 01 [epoch LE]…` — TWO leading flag
+    /// bytes. The old offset-1 read consumed the second flag byte and decoded year **2043**
+    /// (0x8AF95C01), feeding #34's false "register corrupted" warning while the strap had stored the
+    /// arm correctly all along (it fired daily). The epoch sits at offset 2:
+    /// 5c f9 8a 6a → 1787492700 = Sun 09:45 EDT, exactly what was sent.
+    func testTwoFlagBytePayload_decodesOffset2Epoch() {
+        let frame = responseFrame(payload: [0x01, 0x01, 0x5C, 0xF9, 0x8A, 0x6A, 0x00, 0x00, 0x04, 0x00, 0x20])
+        XCTAssertEqual(FrameRouter.armedAlarmEpoch(in: frame), 1_787_492_700)
+    }
+
+    /// With the sent epoch supplied, the candidate nearest it wins even where shape order alone could
+    /// not be trusted for an unknown future layout: both offset 2 (the true arm) and offset 1 (flag
+    /// byte folded in) are plausible here; only the ±120 s match picks correctly.
+    func testSentEpoch_disambiguatesCandidateOffsets() {
+        let frame = responseFrame(payload: [0x01, 0x01, 0x5C, 0xF9, 0x8A, 0x6A, 0x00, 0x00, 0x04, 0x00, 0x20])
+        XCTAssertEqual(FrameRouter.armedAlarmEpoch(in: frame, sentEpoch: 1_787_492_700), 1_787_492_700)
+        // And a sent epoch matching the OFFSET-1 misread flips the pick — pinning that the preference
+        // follows the sent value, not a hard-coded offset.
+        XCTAssertEqual(FrameRouter.armedAlarmEpoch(in: frame, sentEpoch: 2_331_597_825), 2_331_597_825)
+    }
+
+    /// The disarmed sentinel in the SAME two-flag-byte layout: epoch field at offset 2 reads 0.
+    func testTwoFlagByteZeroEpoch_reportsNoAlarm() {
+        let frame = responseFrame(payload: [0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x20])
+        XCTAssertNil(FrameRouter.armedAlarmEpoch(in: frame))
+        XCTAssertTrue(FrameRouter.readbackReportsNoAlarm(in: frame))
+    }
+
     /// A result-style single byte (e.g. an UNSUPPORTED echo) must not decode; the router falls back to
     /// the raw-hex line.
     func testShortGarbagePayload_decodesNil() {
@@ -185,5 +215,29 @@ final class AlarmReadbackDecodeTests: XCTestCase {
         router.handle(frame: frameFromPayload([0x42, 0x03], type: 36, seq: 0x29, cmd: 66))
         XCTAssertTrue(live.log.contains { $0.contains("SET_ALARM_TIME") && $0.contains("result=0x03") },
                       "SET_ALARM_TIME response must log the raw result byte: \(live.log)")
+    }
+
+    /// When the readback matches what WE armed, the log says VERIFIED (not "reports") and the reject
+    /// streak resets — on fw 41.17.6.0 this is the normal path, not a hardware quirk. Sets + cleans up
+    /// the sent-epoch default so other tests are unaffected.
+    @MainActor
+    func testHandle_twoFlagByteReadback_logsVerifiedAndResetsStreak() {
+        let d = UserDefaults.standard
+        d.set(1_787_492_700, forKey: "alarm.lastArmSentEpoch")
+        d.set(17, forKey: "alarm.rejectStreak")
+        defer {
+            d.removeObject(forKey: "alarm.lastArmSentEpoch")
+            d.removeObject(forKey: "alarm.lastReportedEpoch")
+            d.removeObject(forKey: "alarm.lastReportedAt")
+            d.set(0, forKey: "alarm.rejectStreak")
+        }
+        let live = LiveState()
+        let router = FrameRouter(state: live)
+        router.family = .whoop4
+        router.handle(frame: alarmResponseFrame(payload: [0x01, 0x01, 0x5C, 0xF9, 0x8A, 0x6A, 0x00, 0x00, 0x04, 0x00, 0x20]))
+        XCTAssertTrue(live.log.contains { $0.contains("VERIFIED armed") && $0.contains("1787492700") },
+                      "matching readback must log VERIFIED with the true epoch: \(live.log)")
+        XCTAssertEqual(d.integer(forKey: "alarm.rejectStreak"), 0,
+                       "a matching readback must reset the #34 rejection streak")
     }
 }

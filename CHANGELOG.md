@@ -45,6 +45,11 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
   button atop Sleep history re-derives them with the same engines as the nightly analysis over the
   edited window and force-pushes the result to Apple Health immediately (30-day write window). Health's
   vitals for an edited night's day now prefer the recomputed row over an imported WHOOP-export daily.
+- **Alarm readback no longer misreads as year-2043.** On current WHOOP 4.0 firmware (41.17.6.0) the
+  GET_ALARM_TIME answer carries two leading flag bytes, so NOOP's defensive decoder read the second
+  one into the timestamp and reported "armed for 2043" with a growing mismatch streak — while the
+  strap had stored and fired your alarm correctly all along. The decoder now knows that layout and,
+  when a readback matches what we armed, logs it as VERIFIED instead of warning about corruption.
 - **Sleep sessions can no longer be stranded by an interrupted analysis.** A scoring pass killed
   between writing its daily scores and banking the night's sleep session left a day that showed sleep
   totals but had no stored session — so nothing reached Apple Health and vitals were stamped at noon.
