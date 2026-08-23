@@ -595,6 +595,11 @@ final class IntelligenceEngine: ObservableObject {
         // #1005: time the whole pass — the trigger line above records WHY; this records how many nights
         // and how long (the CPU cost per run), so a re-score STORM is visible in the strap log.
         let reScoreStart = Date()
+        // Success witnesses for the watermark gate (see the write site at the end of this pass): a
+        // `try?`-swallowed persistence failure must NOT advance the fingerprint, or every later
+        // tick/post-offload pass skips forever over data that never actually landed.
+        var scoresPersistedOK = true
+        var sleepBankFailed = false
         computing = true
         // #899-A re-arm: clear the lock, then if a forced rescore was dropped while this pass held it,
         // run it ONCE. The flag is cleared BEFORE the re-invoke (a single re-arm), so a forced call landing
@@ -1812,7 +1817,8 @@ final class IntelligenceEngine: ObservableObject {
                 + "re-detected session(s) overlapping an edited/dismissed night", nil)
         }
         if !cachedSleepKept.isEmpty {
-            _ = try? await store.upsertSleepSessions(cachedSleepKept, deviceId: computedId)
+            do { _ = try await store.upsertSleepSessions(cachedSleepKept, deviceId: computedId) }
+            catch { sleepBankFailed = true }
             diagnosticSink?("sleep-bank: banked \(cachedSleepKept.count) session(s) under \(computedId)", nil)
         }
         // ── Persist per-epoch motion (H8) beside each kept session's stagesJSON ──────────────────────────
@@ -1876,14 +1882,16 @@ final class IntelligenceEngine: ObservableObject {
             provenanceByCell["\(point.day)\u{1F}\(point.key)"] =
                 ScoreInputProvenanceRow(day: point.day, key: point.key, sourceId: source)
         }
-        try? await store.persistComputedScores(
-            dailyMetrics: dailies,
-            metricPoints: restPoints,
-            provenance: Array(provenanceByCell.values),
-            deviceId: computedId,
-            from: oldestDay,
-            to: newestDay
-        )
+        do {
+            try await store.persistComputedScores(
+                dailyMetrics: dailies,
+                metricPoints: restPoints,
+                provenance: Array(provenanceByCell.values),
+                deviceId: computedId,
+                from: oldestDay,
+                to: newestDay
+            )
+        } catch { scoresPersistedOK = false }
 
         // Now evict only the STALE computed rows in the window , those a prior (e.g. UTC-keyed) run left
         // behind that the current local-keyed run no longer produces. Read the window, diff against the
@@ -2178,7 +2186,16 @@ final class IntelligenceEngine: ObservableObject {
         // #836: record the raw-HR fingerprint this run scored against, so a later NON-forced tick can
         // short-circuit while it's unchanged. Written ONLY here at the end of a completed run (never on an
         // early guard-return), so an interrupted/failed run can't advance the watermark past unscored data.
-        if !wmKey.isEmpty { UserDefaults.standard.set(wmKey, forKey: Self.analyzeWatermarkKey) }
+        // Advance the watermark ONLY when this pass's critical writes landed. A swallowed failure
+        // here used to freeze scoring permanently: the fingerprint hadn't moved, so every later
+        // skip-gated pass believed nothing changed while the store was missing what was "scored"
+        // (the reverse shape of hasOrphanedSleepDaily's probe, which that guard cannot see).
+        if !wmKey.isEmpty, scoresPersistedOK, !sleepBankFailed {
+            UserDefaults.standard.set(wmKey, forKey: Self.analyzeWatermarkKey)
+        } else if !wmKey.isEmpty {
+            pendingForcedRescore = true   // one bounded retry via the existing #899-A re-arm
+            diagnosticSink?("re-score: persistence FAILED (scores=\(scoresPersistedOK), sleep=\(!sleepBankFailed)) — watermark NOT advanced; one re-pass armed", nil)
+        }
         diagnosticSink?("re-score: done — scored \(scoredNights.count) night(s) in \(Int(Date().timeIntervalSince(reScoreStart) * 1000)) ms (#1005)", nil)
     }
 
