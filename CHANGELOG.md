@@ -45,6 +45,12 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
   button atop Sleep history re-derives them with the same engines as the nightly analysis over the
   edited window and force-pushes the result to Apple Health immediately (30-day write window). Health's
   vitals for an edited night's day now prefer the recomputed row over an imported WHOOP-export daily.
+- **Smart wake (experimental).** Opt in inside Settings › Alarms and NOOP watches your live heart
+  rate during a window before your wake time, buzzing the strap early when you are not in a
+  deep-like stretch — the Fitbit-style light-sleep alarm. Heart-rate-only and approximate by design;
+  it needs the strap connected through the night (keep your phone nearby), and the firmware buzz at
+  your wake time ALWAYS stays armed as the guaranteed fallback. Off by default; 15/30/45-minute
+  windows.
 - **Choose what NOOP writes into Apple Health.** A new Settings › Apple Health section puts toggles on eight
   synced data types: sleep stages, the continuous heart-rate stream, and nightly vitals separately
   (resting HR, HRV/SDNN, respiratory rate, wrist temperature), plus the two derived gap-fills (step

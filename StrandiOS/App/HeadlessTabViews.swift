@@ -590,6 +590,37 @@ struct SettingsTab: View {
         .onChange(of: behavior.smartAlarmEnabled) { _ in model.applySmartAlarm() }
         .onChange(of: behavior.smartAlarmMinutes) { _ in model.applySmartAlarm() }
         .onChange(of: behavior.smartAlarmWeekdays) { _ in model.applySmartAlarm() }
+
+        smartWakeSection
+    }
+
+    /// Smart wake (#3.26, EXPERIMENTAL): inside the chosen window before the wake time, watch live
+    /// heart rate and buzz early when the wearer is not in a deep-like stretch. The firmware alarm at
+    /// the target time ALWAYS stays armed as fallback — a wrong or missed smart wake degrades to today's
+    /// normal alarm, never to oversleeping. HR-only heuristic (approximate); needs the strap connected
+    /// through the night, so keep the phone nearby.
+    @ViewBuilder private var smartWakeSection: some View {
+        Section {
+            Toggle(isOn: $behavior.smartWakeEnabled) {
+                Label("Smart wake (light sleep)", systemImage: "sun.and.horizon.fill")
+            }
+            if behavior.smartWakeEnabled && behavior.smartAlarmEnabled {
+                Picker("May fire up to", selection: $behavior.smartWakeWindowMinutes) {
+                    Text("15 min before").tag(15)
+                    Text("30 min before").tag(30)
+                    Text("45 min before").tag(45)
+                }
+                .pickerStyle(.menu)
+            }
+        } header: {
+            Text("Smart wake")
+        } footer: {
+            if !behavior.smartAlarmEnabled {
+                Text("Requires “Wake me with a strap buzz” — it uses the same wake time, and that firmware buzz stays as the guaranteed fallback.")
+            } else {
+                Text("Experimental heart-rate heuristic, approximate by design. Needs the strap connected through the window (keep your phone nearby). The firmware buzz still fires at your wake time no matter what.")
+            }
+        }
     }
 
     /// Per-type Apple Health write gates (#health-write-toggles): each row switches ONE synced data

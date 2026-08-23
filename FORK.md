@@ -530,6 +530,25 @@ write when authorized.
 Merge guard: if upstream ever ships its own Health write settings, map or rename keys deliberately —
 do not let two preference systems race on the same writers.
 
+### 3.26 Smart wake — light-sleep window (fork, EXPERIMENTAL, default OFF)
+Fitbit-style "wake me in light sleep": inside a user-chosen window (15/30/45 min) before the smart
+alarm's target time, a watcher samples live heart rate every 60 s and buzzes the strap early when the
+wearer is NOT in a deep-like stretch. The firmware alarm at the target time ALWAYS stays armed as the
+guaranteed fallback — a missed/wrong smart wake degrades to exactly today's behavior.
+- **Pure decision**: `Strand/System/SmartWakeEvaluator.swift` (HR-only, approximate BY DESIGN per the
+  derived-biosignal rule). Deep-like = recent 6 min flat (`p90−p10 < 3`) AND `median ≤ baseline − 4`;
+  baseline = P40 of the prior ~45 min EXCLUDING the recent stretch (a valley can't define its own
+  reference); fires when median sits at/above `baseline − 2` or the last stretch rose ≥ 6 bpm.
+  Golden-pinned by `SmartWakeEvaluatorTests`.
+- **Runtime**: AppModel owns a 60 s main-run-loop Timer + a 75-min rolling ring fed by
+  `live.$heartRate`; works backgrounded because §3.10's bluetooth-central mode keeps the process alive
+  while connected. Once-per-target-night latch in defaults (`behavior.smartWakeFiredFor`); buzz via
+  `ble.buzzStrapOnce()`; requires BOTH toggles on (smart wake uses the alarm's target time) and an
+  active connection. UI: Settings › Alarms › Smart wake section (headless iOS).
+- Merge guard: keys live in BehaviorStore (`behavior.smartWakeEnabled` / `.smartWakeWindowMin` —
+  deliberately NOT the retired orphan `behavior.smartAlarmWindow`, whose stale value must never
+  become the window). If upstream ships its own wake-window watcher, reconcile rather than race.
+
 ## 4. Apple Health write-back (outbound) reference
 
 Everything below is in `StrandiOS/Health/HealthKitBridge.swift` (line numbers approximate at time of
