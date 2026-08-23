@@ -55,8 +55,10 @@ unchanged from upstream's hard constraints.
 - **Remotes:** `upstream` → `https://github.com/ryanbr/noop` (tracks `upstream/main`).
 - **`main` (local)** = upstream main. Currently at `d4b7cc8a` = **Release 10.1.0**.
 - **`upstream/main`** = `8ddfbe0e` = **Release 10.5.0** (merged into `local` as `e108c3ed`).
-- **`local` (local)** = the fork / development branch. HEAD `e5a5edf5` sits 5 commits above the
-  10.5.0 merge `e108c3ed` (chain below) — bundle-id fix, health-defer revert, sleep-history menu + frontier, recompute button + Health force, missing-daily fix, bloat cleanup.
+- **`local` (local)** = the fork / development branch. HEAD `768f60cf` sits ~40 commits above the
+  10.5.0 merge `e108c3ed` (chain below): the fork feature arc (sleep-history menu + frontier,
+  recompute button, sync-page persistence, alarm-decode fix, Smart wake, per-type Health write
+  toggles) plus a four-track correctness audit whose fixes are itemized in §3.23/§3.27/§3.28.
 
 History chain:
 
@@ -99,11 +101,30 @@ d4b7cc8a  (upstream/main, main)  Release 10.1.0: add to AltStore source
          (one unpinned docs-pin commit sits on top of this merge)
     a33b2b7d  Change bundle identifier to match current contributor
     a505e51f  Revert health sync defer during strap syncing which was mistakenly believed to distrupt strap sync
-    f012c19a  Sleep history editor in Settings + data frontier “Data synced up to”
-    a7831939  Recompute metrics button for edited nights and force HealthKit write
-    258cce0c  Fix edited-night vitals not reaching Health (owner + Health force)
-    70cfb29c  Fix recompute for edited nights missing daily
-    e5a5edf5  Clean up sleep history bloat  <- HEAD of `local`
+        |
+        | (sleep-history editor + frontier arc, then the Aug-22/23 field-bug fixes,
+        |  the Smart wake + Health-toggles features, and the four-track audit —
+        |  full itemization in §3.20–3.28; condensed below)
+        v
+    f012c19a  Sleep history editor in Settings + data frontier “Data synced up to”   (§3.20/3.21)
+    a7831939…e5a5edf5  Recompute button + owner/Health/missing-daily fixes            (§3.22)
+    325e829a/d0170893  docs pins + ignore backups
+    a3f1d2ca…fb80b262  Frontier fixes (edited-day precedence, no live-HR fallback,
+                       honest recompute feedback, beforeTs tests)                    (§3.21)
+    2682bb0c  Frontier stale-key fix: refresh on EVERY backfill edge + after adoption (§3.21)
+    872f6058  Bank sleep sessions BEFORE dailies + orphaned-daily self-heal probe     (§3.23)
+    f4d1ded0  Alarm readback decode: two-flag-byte layout on fw 41.17.6.0             (§3.24)
+    bb470c1d/114129a9  Per-type Apple Health write toggles (8 types)                (§3.25)
+    d7c66ad5  Sleep-history rows dated by WAKE day + Edited/Detected pill             (§3.20)
+    b65d6d55  Backgrounded rescore window (8d) + zero-progress offload cut (25 s)     (§3.27)
+    6b7016a2  Smart wake: light-sleep window before the alarm                         (§3.26)
+    bb7b186e…4c7b4a81  Audit rounds 1–3: fork bugs (SmartWake self-baseline,
+                       BGTask starvation, import slots) + upstream fixes
+                       (tombstone order, watermark gating, PPG fingerprint,
+                       DST bucketing, drain latch, heal race, sync read-half,
+                       eviction guard, planBank) + wire-buffer hardening          (§3.28)
+    6ab47c5b  Gate the nightly RHR floor behind #686 artifact checks                  (§3.17)
+    768f60cf  Smart wake defers while an offload is active                            <- HEAD of `local`
 ```
 
 Because the fork started as an unrelated history snapshot, the first upstream merge had to be forced
@@ -112,16 +133,12 @@ normal `git merge` (see §7) — no special flag needed.
 
 `local` = fork base (`3163dfdc`) + upstream 10.1.0 (`d4b7cc8a`), resolved and committed as
 `ae9ed0df`, the fork feature chain on top to `75f5721c`, then the **10.5.0 merge** (`e108c3ed` ←
-`upstream/main` `8ddfbe0e`). The newest fork work (August 2026) is the Apple-only restructure
-(`72b6f41c` — Android tree removed, §3.18), the HealthKit BMR/resting-HR writes (§3.16–3.17), the
-WHOOP-only wizard and the analyze-watermark fix (§3.14–3.15). The merge's ride-along repairs
-(`TodayHistoryWideCache.vo2maxToday`, the `highResQuantityWriteIds` array body, `NOOP.entitlements`,
-this doc) are inside `e108c3ed` — see §3.19. Five follow-ups sit on top: bundle-id fix (`a33b2b7d`),
-health-defer revert (`a505e51f`), **sleep-history menu §3.20 + frontier §3.21** (`f012c19a`),
-**recompute button §3.22** (`a7831939` + `258cce0c` owner/Health fix + `70cfb29c` missing-daily fix) and
-bloat cleanup (`e5a5edf5`). Working tree is clean after those (ignoring the build-generated
-`.xcstrings`/entitlements churn, which is reverted before each commit). `MARKETING_VERSION` is
-**10.5.0** / build **230** (adopted from upstream, `project.yml:20`).
+`upstream/main` `8ddfbe0e`). The August-2026 arc on top now runs through `768f60cf`: the Apple-only
+restructure and HealthKit write work (§3.14–3.18), the sleep-history/frontier/recompute feature set
+(§3.20–3.22), the field-bug hardening from two real-device reports (§3.23/§3.27), the Smart wake +
+Health-toggle features (§3.25–3.26), and the four-track audit with its fix rounds (§3.28). Working
+tree is clean at HEAD (build-generated `.xcstrings`/entitlements churn reverted before each commit).
+`MARKETING_VERSION` is **10.5.0** / build **230** (adopted from upstream, `project.yml:20`).
 
 ---
 
@@ -443,6 +460,13 @@ Companion to the §3.13 active-energy gap-fill; write path is iOS-only, no schem
   description (in-bed, stillness-correlated, low sustained average); explicitly hedged as an
   approximate gap-fill, overridden by real Apple Watch data via Health source precedence.
 - `e6b7a6e2` adds a "Show firmware" action to the headless iOS Devices tab's long-press menu.
+- **`6ab47c5b` (2026-08-23): the internal floor is now artifact-gated.** `SleepStager.sessionRestingHR`
+  — the nightly `restingHr` NOOP's recovery/strain/charge score from, and the Health fallback when
+  the Apple-style figure can't be computed — DELEGATES to `RecoveryScorer.restingHR`, adopting its
+  #686 gates (a bin wins the floor only at ≥5 samples AND ≥25 bpm; sparse windows keep the legacy
+  fallback). Previously one dropout beat alone in a sparse bin became the night's RHR. The two
+  definitions REMAIN separate: `.restingHeartRate` in Health is still the Apple-style windowed
+  average; only the internal floor (and that fallback) gained artifact protection.
 
 ### 3.18 Android client removed / Apple-only restructure (fork — done 2026-08-18)
 `72b6f41c` removed the entire Gradle/Kotlin tree: the repo is now the macOS reference app plus the
@@ -545,6 +569,11 @@ guaranteed fallback — a missed/wrong smart wake degrades to exactly today's be
   while connected. Once-per-target-night latch in defaults (`behavior.smartWakeFiredFor`); buzz via
   `ble.buzzStrapOnce()`; requires BOTH toggles on (smart wake uses the alarm's target time) and an
   active connection. UI: Settings › Alarms › Smart wake section (headless iOS).
+- **`768f60cf` (2026-08-23): the watcher defers while an offload is active.** `evaluateSmartWake`
+  returns early when `live.backfilling` — a haptics write injected into a mid-drain historical
+  transfer is the exact interference rule 3 of the BLE safety contract
+  (docs/CONTRIBUTING.md §"Keep the BLE path stable") exists to prevent, and a suspected wedge in the
+  silent-offload report. A missed window costs one early wake; a wedged offload costs the night.
 - Merge guard: keys live in BehaviorStore (`behavior.smartWakeEnabled` / `.smartWakeWindowMin` —
   deliberately NOT the retired orphan `behavior.smartAlarmWindow`, whose stale value must never
   become the window). If upstream ships its own wake-window watcher, reconcile rather than race.
@@ -789,6 +818,18 @@ Watch for upstream having refactored `nextSmartAlarmDate`, the backup-notificati
       removed foreign-read floor or swap the resting-HR source back.
    - **Stripped surfaces**: if upstream adds new widget/watch/LiveActivity/shared files, `git rm` them
       the same way as §3.1.
+   - **Audit-round merge guards (§3.23/§3.27/§3.28, Aug 2026)** — each deliberately changed
+      upstream-owned semantics; re-verify ALL survive a merge:
+      `hrFingerprint` coalesces ppgHrSample (both variants); the analyze watermark advances ONLY when
+      persistComputedScores + upsertSleepSessions succeeded; sleep sessions bank BEFORE
+      persistComputedScores; deleteSleepSession tombstones only AFTER a confirmed delete;
+      planBank adjudication is unconditional in SourceCoordinator (only the 60 s onset grid stays
+      experimental); the backfill drain latch self-releases on disconnect (no force reset); analyzed
+      days bucket by EACH day's own GMT offset; automatic rescores run maxDays:8 backgrounded /
+      21 foreground (`AppModel.autoRescoreMaxDays`); zero-progress offloads cut at 25 s
+      (`timeout-no-data`); a coalesced sync() re-runs as a full two-way pass (`syncPending`);
+      timestamp-heal clears its pending flag BEFORE the awaited rescore; skipped days are excluded
+      from stale-daily eviction.
 
 5. **Regenerate + verify**
    ```bash
@@ -831,12 +872,15 @@ Watch for upstream having refactored `nextSmartAlarmDate`, the backup-notificati
 
 ## 9. Working tree state & next workstreams
 
-The working tree is clean at HEAD `e5a5edf5` (sleep-history menu §3.20 + frontier §3.21 + recompute §3.22 on top of `e108c3ed`; see §2 chain).
-Keep each workstream as its own revertible commit: BLE work must be validated on a real WHOOP 4.0;
-analytics work lands with a `swift test`; app-target Swift must be compiled locally because default CI
-does not cover the app targets. `xcodegen generate` after `project.yml` edits; `NOOPiOS` is the bar.
+The working tree is clean at HEAD `768f60cf` (2026-08-23 evening): the §3.20–3.28 arc — sleep
+history/frontier/recompute, the two field-report hardening rounds, Smart wake, Health write toggles,
+and the four-track audit with all 24 findings fixed — sits on top of the `e108c3ed` (10.5.0) merge;
+see the §2 chain. Keep each workstream as its own revertible commit: BLE work must be validated on a
+real WHOOP 4.0; analytics work lands with a `swift test`; app-target Swift must be compiled locally
+because default CI does not cover the app targets. `xcodegen generate` after adding files or editing
+`project.yml`; `NOOPiOS` is the bar.
 
-Known-open items as of 2026-08-20:
+Known-open items as of 2026-08-23:
 
 - **WHOOP respiratory rate is intermittent for whole-second R-R nights.** WHOOP 4.0 refreshes its
   interval estimate ~2x per wall-clock second with whole-second stamps, so ~half of consecutive pairs
@@ -847,4 +891,16 @@ Known-open items as of 2026-08-20:
   across a night whose values run ~1300 ms). Candidate fix: lower the shared floor to ~0.40 — banked
   Oura stays at 2.6–6.6%, well below — while keeping `respPlausibleRangeBpm` (8–25) as the final
   clamp. Deprioritized by an explicit reset of the investigation; redo only on a new ask.
+- **Strap-side ring bookkeeping instability (#689/#34 family) — WATCH.** Two days of logs show:
+  silent SEND_HISTORICAL_DATA sessions (zero chunks handed over), GET_DATA_RANGE backlog counts that
+  climb while idle and whose banked-span endpoints jump randomly between reads (2025-07 → 2024-03 →
+  2025-04 across minutes), and an alarm register that rejected SET_ALARM_TIME for days. Decode-side
+  causes are now ruled out (clock correlation +0 s; the alarm "2043" was NOOP's own readback
+  off-by-one, §3.24). The fork's mitigations (25 s zero-progress cut, frontier self-heal) keep the
+  APP healthy, but the strap itself may need a reboot/re-pair; if silent offloads persist on a fresh
+  bond, capture a log before and after — it is strong upstream evidence.
+- **Upstream-report candidates** (fold into issues when convenient): (1) the alarm readback
+  two-flag-byte layout on fw 41.17.6.0 (§3.24 — likely explains other #34 reporters); (2) cold
+  full-window analysis passes exceeding the backgrounded jetsam ceiling on large stores, which turns
+  every backgrounded sync into a crash-restart loop until something shrinks the window (§3.27).
 - **ASK/browser state machine** — user confirmed not viable at this time; deliberately not in the tree.
