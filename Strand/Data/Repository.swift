@@ -1294,19 +1294,25 @@ final class Repository: ObservableObject {
         // computed source first, imported deviceId as the fallback. A one-second-wide window around the
         // immutable detected key uniquely identifies the row (the key never moves).
         let snapshot = await ownedSleepRowSnapshot(store: store, detectedStartTs: detectedStartTs)
-        // Record the durable tombstone ONLY for a DETECTED night. A `userEdited` row (a hand-corrected
-        // night or a manually-added nap) is never re-detected, so suppressing its window would needlessly
-        // block a real future night that happens to overlap it.
-        if DismissedSleepSpans.writesTombstoneOnDelete(userEdited: snapshot?.session.userEdited ?? false) {
-            dismissedSleepSpans = DismissedSleepSpans.adding(startTs: detectedStartTs, endTs: endTs,
-                                                             to: dismissedSleepSpans)
-        }
-        // Delete from the same union of possible owners the Sleep tab reads from, first match wins —
-        // so a night under the canonical source (post strap re-add) is actually removed, not no-op'd.
+        // Delete FIRST, then tombstone only on a confirmed removal. The previous order wrote the
+        // tombstone before attempting the delete — and `writesTombstoneOnDelete` resolves a nil
+        // snapshot (row already gone: removed by the #899 heal seconds earlier, or a race) to
+        // "detected → suppress", persisting a phantom span that blocks re-detection over that whole
+        // night-shaped window FOREVER (tombstones have no age prune). Now nothing is suppressed
+        // unless something was actually deleted.
+        var deletedAny = false
         for ownerDeviceId in sleepOwnerIds {
             let deleted = (try? await store.deleteSleepSession(
                 deviceId: ownerDeviceId, startTs: detectedStartTs)) ?? 0
-            if deleted > 0 { break }
+            if deleted > 0 { deletedAny = true; break }
+        }
+        // Record the durable tombstone ONLY for a DETECTED night that was really deleted. A
+        // `userEdited` row (a hand-corrected night or a manually-added nap) is never re-detected, so
+        // suppressing its window would needlessly block a real future night that happens to overlap it.
+        if deletedAny,
+           DismissedSleepSpans.writesTombstoneOnDelete(userEdited: snapshot?.session.userEdited ?? false) {
+            dismissedSleepSpans = DismissedSleepSpans.adding(startTs: detectedStartTs, endTs: endTs,
+                                                             to: dismissedSleepSpans)
         }
         await refresh()
         return snapshot
