@@ -228,6 +228,10 @@ struct SleepView: View {
                     // Re-score the day so the dashboard aggregates (Rest / recovery) honor the corrected
                     // sleep window, not just the Sleep tab's session view; then refresh the read cache.
                     await intelligence.analyzeRecent()
+                    // Auto-recompute the edited night's vitals (RHR / HRV / resp / skin) for the CORRECTED
+                    // window — without this they stay from the original detection until Recompute is tapped.
+                    let wakeDay = AnalyticsEngine.dayString(newWakeTs, offsetSec: TimeZone.current.secondsFromGMT())
+                    _ = await intelligence.recomputeMetrics(forWakeDay: wakeDay)
                     await repo.refresh()
                 }, onDelete: {
                     // Delete = the edit path minus the re-insert: drop this session so every metric

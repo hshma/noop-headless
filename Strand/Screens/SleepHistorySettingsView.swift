@@ -181,6 +181,10 @@ struct SleepHistorySettingsView: View {
                                   storedStagesJSON: session.stagesJSON,
                                   newStartTs: newStart, newEndTs: newEnd)
         await intelligence.analyzeRecent()
+        // Auto-recompute the edited night's vitals (RHR / HRV / resp / skin) for the CORRECTED
+        // window — without this they stay from the original detection until Recompute is tapped.
+        let day = AnalyticsEngine.dayString(newEnd, offsetSec: TimeZone.current.secondsFromGMT())
+        _ = await intelligence.recomputeMetrics(forWakeDay: day)
         await repo.refresh()
         sessions = await repo.allSleepSessions()
     }
