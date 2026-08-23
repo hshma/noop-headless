@@ -45,6 +45,13 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
   button atop Sleep history re-derives them with the same engines as the nightly analysis over the
   edited window and force-pushes the result to Apple Health immediately (30-day write window). Health's
   vitals for an edited night's day now prefer the recomputed row over an imported WHOOP-export daily.
+- **Background sync can no longer starve scoring or Health.** Field logs showed backgrounded
+  analysis passes being killed by iOS every ~20–40 s on large stores — a cold full-window pass holds
+  a working set far past the backgrounded memory ceiling — so fresh nights never scored, and a silent
+  strap offload (zero chunks handed over) kept its session alive across relaunches, deferring every
+  Apple Health write indefinitely. Automatic passes now cover the recent 8 nights while backgrounded
+  (21 when foregrounded, and for explicit edit/import/recompute paths), and an offload that has
+  received zero data is cut after 25 seconds so Health writes resume immediately.
 - **Smart wake (experimental).** Opt in inside Settings › Alarms and NOOP watches your live heart
   rate during a window before your wake time, buzzing the strap early when you are not in a
   deep-like stretch — the Fitbit-style light-sleep alarm. Heart-rate-only and approximate by design;

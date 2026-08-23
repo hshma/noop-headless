@@ -465,7 +465,7 @@ final class AppModel: ObservableObject {
                 // `force: false` skips the heavy 21-day rescore when the raw HR stream is unchanged since the
                 // last run, instead of re-reading ~21×54 h of HR every 15 min on a big-import library. A new
                 // sample (the heal above, or a sync) moves the fingerprint and the tick rescores as before.
-                await self.intelligence.analyzeRecent(force: false)
+                await self.intelligence.analyzeRecent(maxDays: Self.autoRescoreMaxDays, force: false)
                 // v5: recompute the skin-temp suite snapshots (cycle phase + body clock) from the
                 // freshly-scored history so the Health hub cards read a ready result.
                 await self.refreshV5Signals()
@@ -598,6 +598,21 @@ final class AppModel: ObservableObject {
     ///
     /// A closure rather than a direct reference because `HealthKitBridge` owns iOS-only HealthKit state
     /// while this type is shared with macOS, and the bridge is a `@StateObject` the app scene owns.
+    /// Window width for AUTOMATIC rescore passes (idle tick + post-offload). A cold full pass on a
+    /// large store holds a huge working set, and iOS jetsams BACKGROUNDED apps at a small memory
+    /// ceiling — the 2026-08-22/23 field reports show backgrounded passes dying every ~20–40 s
+    /// (relaunch loop in the strap log), so no automatic pass ever completed and fresh nights never
+    /// scored. Backgrounded auto passes now cover the recent 8 nights (everything Health writes back
+    /// anyway); foreground runs and every explicit path (edit / import / recompute / heal) keep the
+    /// full default 21-day window. iOS-only distinction; macOS has no backgrounded-app ceiling.
+    static var autoRescoreMaxDays: Int {
+        #if os(iOS)
+        UIApplication.shared.applicationState == .active ? 21 : 8
+        #else
+        21
+        #endif
+    }
+
     var healthWriteBack: (() async -> Void)?
     /// Force variant (§3.22 recompute): bypasses the 30 s foreground throttle and reports whether the
     /// pass completed (`false` = store/error failure), so the caller can surface an honest outcome.
@@ -630,7 +645,7 @@ final class AppModel: ObservableObject {
         // duplicate offload (nothing new banked, common on a flapping link) skips the whole-window rescore
         // instead of churning it, which was surfacing as a Trends/streak "0 days" flicker. Only this
         // post-offload caller opts in; every other analyzeRecent path still forces unconditionally.
-        await intelligence.analyzeRecent(skipIfUnchanged: true)
+        await intelligence.analyzeRecent(maxDays: Self.autoRescoreMaxDays, skipIfUnchanged: true)
         await refreshV5Signals()
         #if os(iOS)
         // #980: a strap backfill routinely completes while the app is BACKGROUNDED (it runs as a

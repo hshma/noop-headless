@@ -2095,15 +2095,22 @@ public final class BLEManager: NSObject, ObservableObject {
     /// airtime, so genuine offload frames can arrive in bursts with multi-second lulls between chunks
     /// — a short watchdog cut sessions short mid-drain. Longer = more records drained per session.
     static let backfillIdleTimeoutSeconds = 60
+    /// Faster cut for a session that has received ZERO historical frames: when SEND_HISTORICAL_DATA is
+    /// answered with silence (strap ring wedged — 2026-08-23 field report), the session must die fast
+    /// so `backfilling` unsets and Apple Health writes resume, even in a short-lived process that
+    /// would never reach the general 60 s timer.
+    static let backfillZeroProgressTimeoutSeconds = 25
     private func armBackfillTimeout() {
         backfillTimeout?.cancel()
+        let zeroProgress = (backfiller?.sessionRowsPersisted ?? 0) == 0
+        let seconds = zeroProgress ? Self.backfillZeroProgressTimeoutSeconds : Self.backfillIdleTimeoutSeconds
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.backfiller?.timeoutFired()
-            self.exitBackfilling(reason: "timeout")
+            self.exitBackfilling(reason: zeroProgress ? "timeout-no-data" : "timeout")
         }
         backfillTimeout = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(BLEManager.backfillIdleTimeoutSeconds), execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(seconds), execute: item)
     }
 
     /// Tear down the backfill session. Does NOT auto-start live HR: the periodic type-47 backfill

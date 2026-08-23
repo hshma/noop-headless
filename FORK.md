@@ -549,6 +549,23 @@ guaranteed fallback — a missed/wrong smart wake degrades to exactly today's be
   deliberately NOT the retired orphan `behavior.smartAlarmWindow`, whose stale value must never
   become the window). If upstream ships its own wake-window watcher, reconcile rather than race.
 
+### 3.27 Backgrounded rescore window + zero-progress offload stall guard (fork, 2026-08-23)
+Second field report (Aug 23): raw for the night WAS banked, but no pass ever completed and Apple
+Health went fully silent. Strap-log forensics: the app process died and relaunched every ~20–40 s
+(`Restored CONNECTED peripheral` ×N), each relaunch restarting a cold full-window analysis pass that
+jetsamed before finishing (backgrounded memory ceiling ≪ a cold 21-day pass's working set on a
+2.7 M-row store) — so no daily was ever scored, and each silent SEND_HISTORICAL_DATA (strap handed
+over ZERO chunks; ring wedged per #689) outlived every process because its 60 s watchdog timer kept
+dying with them, holding `backfilling=true`, which kept §3.12 deferring ALL HealthKit writes.
+- `AppModel.autoRescoreMaxDays` — AUTOMATIC passes (idle tick + post-offload) run `maxDays: 8`
+  backgrounded (`UIApplication.applicationState != .active`) vs 21 foreground; explicit paths (edit /
+  import / recompute / heal) keep the full window. Recent nights are what Health writes back anyway.
+- `BLEManager.backfillZeroProgressTimeoutSeconds = 25` — an offload session with ZERO persisted rows
+  is cut in 25 s (reason `timeout-no-data`) instead of 60 s, so a silent strap unsets `backfilling`
+  fast even inside short-lived processes.
+Merge guard: upstream owns both call sites and the watchdog — if reshaped, re-add the backgrounded
+window distinction and the zero-progress arm.
+
 ## 4. Apple Health write-back (outbound) reference
 
 Everything below is in `StrandiOS/Health/HealthKitBridge.swift` (line numbers approximate at time of
