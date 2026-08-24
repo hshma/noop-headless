@@ -96,7 +96,7 @@ struct RecipeConfig: Equatable {
         jerkFloorMoveMult: 38.0, jerkFloorGateMult: 55.0, motionGateBoost: 2.0,
         respWeight: 0.6,
         awakeDeadzone: 0.0,
-        deepZhv: -1.1, deepZhr: -0.4, deepZmv: -0.5,
+        deepZhv: -1.1, deepZhr: 0.0, deepZmv: -0.5,
         remZhv: 0.6, remZmv: -0.6, remZhr: 0.4,
         awakeZmv: 1.0, awakeZhv: 0.8, awakeZhr: 0.4,
         wakeRampStartFraction: 0.70, wakeRampWeight: 0.5,

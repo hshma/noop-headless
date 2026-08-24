@@ -201,10 +201,13 @@ final class SleepStagerV2Tests: XCTestCase {
 
     /// Directly pin the study-backed emission/prior constants (twin guard to
     /// `testTunedDeepBoundaryConstantsArePinned`, same rationale: the end-to-end golden only moves where its
-    /// own input sits near a boundary). deepZhr −0.4 mirrors REM's +0.4 zhrv against the documented N3-lowest-
-    /// HR ordering; the wake ramp starts at the final third with half the REM ramp's weight.
+    /// own input sits near a boundary). The wake ramp starts at the final third with half the REM ramp's
+    /// weight — kept after measuring +κ and +wake sensitivity with no stage-fraction damage. The deep-HR
+    /// coefficient is pinned at 0.0 because its −0.4 candidate was MEASURED against PSG and rejected
+    /// (kappa 0.365 → 0.329, deep bias +5.17 → +7.62 pp) — see the constant's doc; pinning zero means a
+    /// silent re-introduction fails here first.
     func testStudyBackedEmissionAndRampConstantsArePinned() {
-        XCTAssertEqual(SleepStagerV2.deepHRZCoefficient, -0.4)
+        XCTAssertEqual(SleepStagerV2.deepHRZCoefficient, 0.0)
         XCTAssertEqual(SleepStagerV2.wakeRampStartFraction, 0.70)
         XCTAssertEqual(SleepStagerV2.wakeRampWeight, 0.5)
     }

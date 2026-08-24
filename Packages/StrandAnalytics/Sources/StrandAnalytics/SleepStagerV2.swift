@@ -20,8 +20,7 @@ import WhoopProtocol
 //
 // Where V1 runs a percentile-band classifier + median smoothing + physiology re-imposition over a
 // Cole–Kripke actigraphy grid, V2 stages each 30 s epoch from:
-//   1. per-night z-scored cardiorespiratory emissions (HR / HR-variability / movement), including a
-//      negative HR-z term on DEEP (below-the-night's-own-mean HR promotes deep);
+//   1. per-night z-scored cardiorespiratory emissions (HR / HR-variability / movement);
 //   2. a per-night DEEP gate on the 11-min HR-flatness percentile (the strongest deep-vs-light separator);
 //   3. a soft sleep-cycle prior (deep concentrated early as a fraction of the session; REM rising with that
 //      same fraction, minus a REM-latency guard that decays over the first 60 MINUTES after sleep onset;
@@ -194,25 +193,22 @@ public enum SleepStagerV2 {
     /// Weight of the RSA respiration-regularity term (regular → deep, irregular → REM).
     static let respWeight = 0.6
 
-    /// DEEP-emission coefficient on the per-night z-scored epoch-mean HR. NEGATIVE: an epoch whose mean HR
-    /// sits below the night's own mean is pushed toward deep, one above it away from deep — the same
-    /// relative-HR ordering the REM emission already encodes with `+0.4` (REM ≈ wake-level sympathetic
-    /// tone). Mirrors the REM term's magnitude for symmetry.
+    /// DEEP-emission coefficient on the per-night z-scored epoch-mean HR. SHIPPED AT ZERO — measured
+    /// against PSG and rejected (2026-08-24, Tools/SleepPSG, PhysioNet sleep-accel, 31 subjects / 26 773
+    /// epochs): at −0.4 four-class kappa fell 0.365 → 0.329 AND the deep over-call worsened (pooled deep
+    /// bias +5.17 → +7.62 pp). The physiology is real (mean HR orders N3 < N2 < REM ≈ wake across sleep;
+    /// PMID 24293767 / PMC3299415 / PMID 7895347) but within-night z-scoring apparently does not preserve
+    /// it as a discriminator among gate-eligible flat-HR epochs — the term pulled LIGHT epochs into deep
+    /// rather than sharpening the deep/light boundary. Kept as a named constant at 0.0 (and plumbed through
+    /// the harness's `RecipeConfig.deepZhr`) so the candidate stays reproducible in one command
+    /// (`Variants.deepHRZTerm`) and cannot be silently re-introduced without reading this.
     ///
-    /// PHYSIOLOGICAL BASIS (the stage-ordering of mean heart rate across sleep):
-    ///  - Sleep 2013;36(11):1787–97 (PMID 24293767), "Circadian variation of heart rate variability across
-    ///    sleep stages": sleep onset and progression to deeper NREM stages shift cardiac regulation toward
-    ///    greater parasympathetic modulation (lower HR); REM shifts it back toward sympathetic (higher HR).
-    ///  - PMC3299415, "Modulation of the sympatho-vagal balance during sleep" (Sleep Sci 2012): LF/HF
-    ///    reaches its MINIMUM in N3 and rises again in REM — deepest sleep carries the lowest, most
-    ///    vagally-dominated heart rate of the night.
-    ///  - PMID 7895347 (Circulation 1995), HRV during specific sleep stages: vagal dominance in NREM,
-    ///    REM reverting toward wake-like balance.
-    /// The shipped recipe previously gave DEEP no direct HR evidence at all (`deepZhr` shipped at 0.0) even
-    /// though its own config plumbed the slot; among gate-eligible flat-HR epochs the label was decided by
-    /// variance and priors alone. This term supplies the documented discriminator. A-priori magnitude (not
-    /// fit to labels): −0.4, the exact mirror of the REM emission's +0.4 zhrv.
-    static let deepHRZCoefficient: Double = -0.4
+    /// PHYSIOLOGICAL BASIS of the rejected candidate (for the record):
+    ///  - Sleep 2013;36(11):1787–97 (PMID 24293767): progression to deeper NREM shifts cardiac regulation
+    ///    toward parasympathetic dominance; REM back toward sympathetic.
+    ///  - PMC3299415 (Sleep Sci 2012): LF/HF minimum in N3, rising in REM.
+    ///  - PMID 7895347 (Circulation 1995): vagal dominance in NREM, wake-like balance in REM.
+    static let deepHRZCoefficient: Double = 0.0
 
     /// Late-night WAKE-propensity ramp (fraction of session at which the ramp begins, and its full weight
     /// at c=1). Adds a graded positive term to the AWAKE emission across the FINAL third of the night:

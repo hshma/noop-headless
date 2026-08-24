@@ -152,15 +152,16 @@ enum Variants {
         Variant(name: "incumbent (shipped)", note: "SleepStagerV2 as it ships today", config: .shipped)
     }
 
-    /// Study-backed candidate #1, measured by REMOVING it from the new incumbent. The shipped recipe adds
-    /// `deepZhr = −0.4` (below-the-night's-own-mean HR promotes deep — the documented N3 < N2 < REM ≈ wake
-    /// ordering of mean heart rate; PMID 24293767 / PMC3299415 / 7895347). This row runs that term at 0,
-    /// i.e. exactly the pre-change deep emission, so PSG answers "does the term earn its keep?" directly.
-    static var deepHRZOff: Variant {
+    /// Study-backed candidate #1, MEASURED AND REJECTED (2026-08-24, this harness, sleep-accel 31
+    /// subjects): the deep-HR term at −0.4 scored kappa 0.365 → 0.329 and worsened pooled deep bias
+    /// +5.17 → +7.62 pp — within-night z-scoring does not preserve the N3-lowest-HR ordering as a
+    /// discriminator among flat epochs; the term pulled light into deep. Shipped stays at 0. This row
+    /// offers the rejected value so the measurement is reproducible in one command.
+    static var deepHRZTerm: Variant {
         var c = RecipeConfig.shipped
-        c.deepZhr = 0.0
-        return Variant(name: "deep-HR term OFF",
-                       note: "deepZhr −0.4 → 0 (no direct HR evidence on deep)", config: c)
+        c.deepZhr = -0.4
+        return Variant(name: "deep-HR term ON (rejected: κ −0.036, deep bias +2.45 pp)",
+                       note: "deepZhr 0 → −0.4 (N3-lowest-HR candidate, failed vs PSG)", config: c)
     }
 
     /// Study-backed candidate #2, measured by REMOVING it. The shipped recipe raises the AWAKE emission
@@ -175,6 +176,6 @@ enum Variants {
 
     static var all: [Variant] {
         [incumbent, pr987, p348Priors, p348Motion, p348Emissions, p348DeepGate,
-         p348Deadzone, p348OtherRows, p348All, preNine30Guard, deepHRZOff, wakeRampOff]
+         p348Deadzone, p348OtherRows, p348All, preNine30Guard, deepHRZTerm, wakeRampOff]
     }
 }
