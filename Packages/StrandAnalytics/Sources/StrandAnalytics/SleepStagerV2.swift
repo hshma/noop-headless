@@ -501,9 +501,23 @@ public enum SleepStagerV2 {
         remLatencyPenalty * min(1.0, max(0.0, 1.0 - minutesSinceOnset / remLatencyMinutes))
     }
 
+    /// The late-night wake-ramp log-odds at session fraction `c` — zero at/below
+    /// `wakeRampStartFraction`, rising linearly to `wakeRampWeight` at c=1. One definition for the
+    /// shape tests, `cyclePrior`, and pass 2 of `stageEpochs`.
+    static func wakeRampTerm(_ c: Double) -> Double {
+        wakeRampWeight * max(0.0, c - wakeRampStartFraction)
+            / max(1e-9, 1.0 - wakeRampStartFraction)
+    }
+
     /// Soft sleep-cycle prior added to the log-emission: deep concentrated early (decays, never hard-wiped);
     /// REM suppressed around sleep onset (REM latency) then rising toward morning; WAKE propensity rising
     /// across the final third of the night (`wakeRamp*`, physiology cited on the constant).
+    ///
+    /// `includeWakeRamp: false` builds this prior WITHOUT the wake ramp — used by pass 1 of `stageEpochs`,
+    /// whose job is to locate sleep onset with the SAME recipe the onset rule was validated against (PSG
+    /// bias −3.8 min / MAE 7.4 min, measured before any ramp existed). The ramp describes rising wake
+    /// propensity WITHIN an established sleep episode (Dijk & Czeisler; Lo et al.), not the sleep-onset
+    /// latency period, so it must not vote on where onset falls. See `stageEpochs` for the full rationale.
     ///
     /// PROVENANCE of the constants: `1.2`, `0.55` and the `1.0` REM slope are hand-picked a priori from sleep
     /// physiology and population base rates, never fit to labels — as is every other coefficient in this file.
@@ -520,12 +534,12 @@ public enum SleepStagerV2 {
     /// in minutes). The `c < 0.12` step this replaced therefore scaled a fixed physiological interval by
     /// session length: across one WHOOP 5 user's own recorded nights it ranged 7.4–84.5 min, an 11× spread,
     /// for the same wearer and the same physiology.
-    static func cyclePrior(_ c: Double, _ minutesSinceOnset: Double) -> [String: Double] {
-        let wakeRamp = wakeRampWeight * max(0.0, (c - wakeRampStartFraction))
-            / max(1e-9, 1.0 - wakeRampStartFraction)
+    static func cyclePrior(_ c: Double, _ minutesSinceOnset: Double,
+                           includeWakeRamp: Bool = true) -> [String: Double] {
         return ["deep": 1.2 * max(0.0, 1.0 - c / 0.55),
                 "rem": 1.0 * c - remLatencyGuard(minutesSinceOnset),
-                "light": 0.0, "awake": wakeRamp]
+                "light": 0.0,
+                "awake": includeWakeRamp ? wakeRampTerm(c) : 0.0]
     }
 
     /// Sustained non-wake run, in 30 s epochs, that establishes sleep onset — 10 epochs = 5 minutes.
@@ -584,12 +598,18 @@ public enum SleepStagerV2 {
     ///
     /// TWO PASSES (#930). The REM-latency guard is measured from sleep ONSET, and onset is itself a staging
     /// output, so the recipe cannot know it while building the emissions. Pass 1 stages the night with the
-    /// guard DISABLED (`cyclePrior(c, .infinity)`) and reads the first sustained sleep run out of the result;
-    /// pass 2 adds the guard, re-based on that onset, and re-runs Viterbi. Only the guard differs between the
-    /// passes — every emission term, z-score and percentile is computed ONCE and reused — so the extra cost is
-    /// one Viterbi over an already-built lattice, not a second featurisation, and `stageSession` memoizes the
-    /// whole thing anyway. When no sustained run exists the origin falls back to the window start, which is
-    /// exactly the origin the shipped `c`-based guard used.
+    /// guard DISABLED and the wake RAMP EXCLUDED (`cyclePrior(c, .infinity, includeWakeRamp: false)`) and
+    /// reads the first sustained sleep run out of the result; pass 2 adds the guard re-based on that onset
+    /// AND the wake ramp, then re-runs Viterbi. Excluding the ramp from pass 1 is deliberate: the ramp's
+    /// physiology (Dijk & Czeisler; Lo et al.) describes rising wake propensity WITHIN an established sleep
+    /// episode — the WASO regime — not the sleep-onset-latency period, and letting it vote on pre-onset
+    /// epochs would let a late-night prior shift where onset falls on long-sleep-onset nights (first run past
+    /// c=0.70), mis-anchoring the very guard pass 2 installs. Pass 1 therefore runs exactly the onset recipe
+    /// validated against PSG (bias −3.8 min / MAE 7.4 min, measured before any ramp existed). Only the two
+    /// prior terms differ between the passes — every emission term, z-score and percentile is computed ONCE
+    /// and reused — so the extra cost is one Viterbi over an already-built lattice, not a second
+    /// featurisation, and `stageSession` memoizes the whole thing anyway. When no sustained run exists the
+    /// origin falls back to the window start, which is exactly the origin the shipped `c`-based guard used.
     static func stageEpochs(_ feats: [Epoch]) -> [String] {
         if feats.isEmpty { return [] }
 
@@ -634,23 +654,30 @@ public enum SleepStagerV2 {
                 "light": baseLogPrior["light"]!,
                 "awake": 1.0 * zmvv + awakeCardiac + baseLogPrior["awake"]!,
             ]
-            // Guard DISABLED here (`.infinity` ⇒ `remLatencyGuard` = 0); pass 2 below adds it once onset is known.
-            let pr = cyclePrior(f.clock, .infinity)
+            // Guard DISABLED and wake ramp EXCLUDED here (`.infinity` ⇒ guard = 0; `includeWakeRamp: false`
+            // ⇒ ramp = 0). Pass 1 must locate onset with the recipe the onset rule was validated against;
+            // a late-night ramp voting on the pre-onset epochs could delay or destroy the first sustained
+            // sleep run on long-sleep-onset nights (first run past c=0.70) and mis-anchor the pass-2 guard.
+            // Both terms are added in pass 2 once onset is known.
+            let pr = cyclePrior(f.clock, .infinity, includeWakeRamp: false)
             for s in stageNames { em[s]! += pr[s]! }
             if f.jerkMax > f.jerkScale * jerkFloorGateMult { em["awake"]! += motionGateBoost }
             if let rg = f.respReg { let z = zrg(rg); em["deep"]! += respWeight * z; em["rem"]! -= respWeight * z }
             seq.append(em)
         }
 
-        // PASS 1 — stage without the REM-latency guard purely to locate sleep onset.
+        // PASS 1 — stage without the REM-latency guard OR the wake ramp, purely to locate sleep onset.
         let provisional = viterbi(seq)
         // Origin for the guard: the centre of the first sustained-sleep epoch, in the same window-relative
         // minutes `features()` stamped on every epoch. No sustained run → 0.0, i.e. the window start.
         let originMin = sustainedSleepOnset(provisional).map { feats[$0].minutesSinceOnset } ?? 0.0
 
-        // PASS 2 — apply the guard against minutes since THAT onset and re-run the lattice.
+        // PASS 2 — apply the guard against minutes since THAT onset, add the late-night wake ramp (its
+        // physiology describes WASO within an established sleep episode, not onset latency — see the
+        // stageEpochs doc), and re-run the lattice.
         for i in feats.indices {
             seq[i]["rem"]! -= remLatencyGuard(feats[i].minutesSinceOnset - originMin)
+            seq[i]["awake"]! += wakeRampTerm(feats[i].clock)
         }
         return viterbi(seq)
     }

@@ -199,6 +199,21 @@ final class SleepStagerV2Tests: XCTestCase {
         }
     }
 
+    /// Pass 1 of `stageEpochs` must locate onset WITHOUT the wake ramp voting on pre-onset epochs: the
+    /// ramp's physiology describes WASO within an established sleep episode (Dijk & Czeisler; Lo et al.),
+    /// not sleep-onset latency, and the onset rule was validated against PSG (bias −3.8 min) without any
+    /// ramp. `includeWakeRamp: false` is exactly that recipe.
+    func testCyclePriorWithoutRampIsTheValidatedOnsetRecipe() {
+        for i in 0...100 {
+            let c = Double(i) / 100.0
+            let pr = SleepStagerV2.cyclePrior(c, .infinity, includeWakeRamp: false)
+            XCTAssertEqual(pr["awake"]!, 0.0, accuracy: 1e-12,
+                           "no-ramp prior must carry zero awake term at c=\(c)")
+            XCTAssertEqual(pr["rem"]!, c, accuracy: 1e-12,
+                           "no-ramp prior keeps the REM ramp and nothing else")
+        }
+    }
+
     /// Directly pin the study-backed emission/prior constants (twin guard to
     /// `testTunedDeepBoundaryConstantsArePinned`, same rationale: the end-to-end golden only moves where its
     /// own input sits near a boundary). The wake ramp starts at the final third with half the REM ramp's

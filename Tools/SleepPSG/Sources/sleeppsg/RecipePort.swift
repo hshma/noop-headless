@@ -376,12 +376,20 @@ enum V2Recipe {
         cfg.remLatencyPenalty * min(1.0, max(0.0, 1.0 - minutesSinceOnset / cfg.remLatencyMinutes))
     }
 
-    static func cyclePrior(_ c: Double, _ minutesSinceOnset: Double, _ cfg: RecipeConfig) -> [String: Double] {
-        let wakeRamp = cfg.wakeRampWeight * max(0.0, (c - cfg.wakeRampStartFraction))
+    /// The late-night wake-ramp log-odds at session fraction `c` — mirrors `SleepStagerV2.wakeRampTerm`.
+    static func wakeRampTerm(_ c: Double, _ cfg: RecipeConfig) -> Double {
+        cfg.wakeRampWeight * max(0.0, c - cfg.wakeRampStartFraction)
             / max(1e-9, 1.0 - cfg.wakeRampStartFraction)
+    }
+
+    /// `includeWakeRamp: false` (pass 1 of `stageEpochs`) builds the prior WITHOUT the ramp, so onset is
+    /// located with the recipe the onset rule was validated against. Mirrors `SleepStagerV2.cyclePrior`.
+    static func cyclePrior(_ c: Double, _ minutesSinceOnset: Double, _ cfg: RecipeConfig,
+                           includeWakeRamp: Bool = true) -> [String: Double] {
         return ["deep": 1.2 * max(0.0, 1.0 - c / 0.55),
                 "rem": 1.0 * c - remLatencyGuard(minutesSinceOnset, cfg),
-                "light": 0.0, "awake": wakeRamp]
+                "light": 0.0,
+                "awake": includeWakeRamp ? wakeRampTerm(c, cfg) : 0.0]
     }
 
     static func sustainedSleepOnset(_ labels: [String], _ cfg: RecipeConfig) -> Int? {
@@ -459,13 +467,12 @@ enum V2Recipe {
                 "light": prior["light"]!,
                 "awake": cfg.awakeZmv * zmvv + awakeCardiac + prior["awake"]!,
             ]
-            // In `.gradedFromOnset` the guard is DISABLED here (`.infinity` ⇒ guard = 0) and added by pass 2
-            // once onset is known. In `.preNine30FractionStep` there is no onset to wait for — the step is
-            // a function of the session fraction alone — so it goes in now and there is no second pass.
+            // Guard DISABLED and wake ramp EXCLUDED here (mirrors SleepStagerV2 pass-1 rationale); both
+            // are added in pass 2 once onset is known.
             let pr: [String: Double]
             switch cfg.remLatencyMode {
             case .gradedFromOnset:
-                pr = cyclePrior(f.clock, .infinity, cfg)
+                pr = cyclePrior(f.clock, .infinity, cfg, includeWakeRamp: false)
             case .preNine30FractionStep:
                 pr = ["deep": 1.2 * max(0.0, 1.0 - f.clock / 0.55),
                       "rem": 1.0 * f.clock - (f.clock < 0.12 ? cfg.remLatencyPenalty : 0.0),
@@ -483,6 +490,7 @@ enum V2Recipe {
         let originMin = sustainedSleepOnset(provisional, cfg).map { feats[$0].minutesSinceOnset } ?? 0.0
         for i in feats.indices {
             seq[i]["rem"]! -= remLatencyGuard(feats[i].minutesSinceOnset - originMin, cfg)
+            seq[i]["awake"]! += wakeRampTerm(feats[i].clock, cfg)
         }
         return viterbi(seq, cfg)
     }
