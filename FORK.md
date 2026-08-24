@@ -344,10 +344,12 @@ The fork publishes the WHOOP strap's worn nightly skin-temperature mean into App
   vitals). `.appleSleepingWristTemperature` is Apple-Watch-reserved (the `writeDenied` #1366 crash
   guard), so `.bodyTemperature` is the writable slot. WHOOP 4.0 values are **provisional** (per-device
   anchor + slope, #938); 5/MG is exact centidegrees. Written as wrist-relative, never clinical.
-- **Mid-backfill defer:** `isStrapBackfilling` closure on the bridge (default `{ false }`), wired in
-  `StrandiOSApp` to `model?.live.backfilling`; `sync(days:)` **and** `writeBackAfterNewData()` return
-  early while true, so an Apple Health pass never races the chunk-by-chunk history offload (the #1021
-  write race, read side).
+- **Mid-backfill defer (RETIRED):** `isStrapBackfilling` closure on the bridge (default `{ false }`) and
+  its `sync`/`writeBackAfterNewData` early-returns existed so an Apple Health pass could never race the
+  chunk-by-chunk history offload (#1021). The defer was **disabled** by reverting that behaviour on
+  2026-08-21 (`a505e51f`) — the closure remains wired but both guards read as no-ops today, and §4's
+  "behind the `isStrapBackfilling()` defer" phrasing below is historical. The write-race concern it
+  covered is now served by the forward-only cursors + last-48h rewrite window instead.
 - **Legacy share re-request:** a pre-update Health grant never asked for `.bodyTemperature` on its
   WRITE side, so it stayed `.notDetermined`. `requestPendingShareTypesIfNeeded()` (HealthKitBridge
   ~227) re-asks at foreground entry and at the **top** of `sync()` — auth asks run BEFORE the backfill
@@ -578,20 +580,25 @@ guaranteed fallback — a missed/wrong smart wake degrades to exactly today's be
   deliberately NOT the retired orphan `behavior.smartAlarmWindow`, whose stale value must never
   become the window). If upstream ships its own wake-window watcher, reconcile rather than race.
 
-### 3.27 Backgrounded rescore window + zero-progress offload stall guard (fork, 2026-08-23)
+### 3.27 Backgrounded rescore window + zero-progress offload stall guard (fork, 2026-08-23; corrected 2026-08-24)
 Second field report (Aug 23): raw for the night WAS banked, but no pass ever completed and Apple
 Health went fully silent. Strap-log forensics: the app process died and relaunched every ~20–40 s
 (`Restored CONNECTED peripheral` ×N), each relaunch restarting a cold full-window analysis pass that
 jetsamed before finishing (backgrounded memory ceiling ≪ a cold 21-day pass's working set on a
 2.7 M-row store) — so no daily was ever scored, and each silent SEND_HISTORICAL_DATA (strap handed
 over ZERO chunks; ring wedged per #689) outlived every process because its 60 s watchdog timer kept
-dying with them, holding `backfilling=true`, which kept §3.12 deferring ALL HealthKit writes.
+dying with them. **Correction (2026-08-24):** the original write-up blamed §3.12's mid-backfill
+defer for the Health silence, but that defer had already been disabled (`a505e51f`, Aug 21) — the
+mechanism below retains independent value (unsets UI state, engages empty-offload backoff), and the
+§3.12 defer is retired regardless (see above).
 - `AppModel.autoRescoreMaxDays` — AUTOMATIC passes (idle tick + post-offload) run `maxDays: 8`
   backgrounded (`UIApplication.applicationState != .active`) vs 21 foreground; explicit paths (edit /
   import / recompute / heal) keep the full window. Recent nights are what Health writes back anyway.
 - `BLEManager.backfillZeroProgressTimeoutSeconds = 25` — an offload session with ZERO persisted rows
   is cut in 25 s (reason `timeout-no-data`) instead of 60 s, so a silent strap unsets `backfilling`
-  fast even inside short-lived processes.
+  fast even inside short-lived processes. The exit reason routes through the same branches as a
+  plain timeout: TestCentre stall classification, WHOOP-4 honest sync-error / WHOOP-5 empty-offload
+  streak, and auto-continue eligibility (its internal guards still stop it spinning on rows==0).
 Merge guard: upstream owns both call sites and the watchdog — if reshaped, re-add the backgrounded
 window distinction and the zero-progress arm.
 
@@ -629,6 +636,32 @@ biases ≤ ~5 pp. `PortValidation` PASS (12 377/12 377 epoch labels). Upstream r
 must re-run this harness before shipping — the variant table is the decision instrument, κ alone is
 not (§ #437 lesson).
 
+### 3.30 Audit-driven staging corrections (fork, 2026-08-24)
+A diff-level audit of every Aug-22+ sleep commit found the claims accurate but surfaced real defects
+the messages did not mention; all fixed:
+- **Wake ramp no longer votes on sleep onset** (`SleepStagerV2` pass 1): pass 1 exists to locate onset
+  with the recipe validated against PSG (bias −3.8 min / MAE 7.4 min), but the ramp rode along in its
+  emissions — on nights whose first sustained sleep run begins past c=0.70 it could delay or destroy
+  that run and mis-anchor the pass-2 REM-latency guard. The ramp is now added in pass 2 only
+  (`cyclePrior(includeWakeRamp:)` + `wakeRampTerm`); measured output is byte-identical (κ 0.365,
+  accuracy 59.78 % reproduced). Medical basis: Dijk & Czeisler describe rising wake propensity WITHIN
+  an established sleep episode — WASO, not sleep-onset latency.
+- **Comment/formula contradictions fixed** (#705 scaling doubles at ≥75 % sparse, not "≥50 %" as one
+  comment claimed; MA window = 3 breath cycles at 12 brpm, not "1.5"); documented that scaling
+  `hrvarHi` also tightens the no-resp REM-fallback path; restored the deleted dense-cardiac CONTRAST
+  assertion in the #705 golden so the fixture provably still sits on the decision boundary.
+- **`timeout-no-data` routed** through all three `exitBackfilling` reason branches (TestCentre stall
+  wording, WHOOP-4 sync-error / WHOOP-5 empty-offload streak, auto-continue eligibility) and the
+  zero-progress verdict is now taken at FIRE time; §3.27/§3.12 corrected for the already-reverted
+  HealthKit defer (`a505e51f`).
+- **DST boundary fixes** (`IntelligenceEngine`): `sleepReadWindowEnd` derives the next LOCAL civil
+  midnight via `startOfDay(dayStart + 30 h)` instead of a naive +86 400 step (a fall-back day's read
+  window ended 1 h early, dropping the repeated hour from the night; spring-forward overshot);
+  the day walk labels each day by its NOON instant, fixing the fall-back-morning anchor that keyed
+  today as yesterday. Pinned by `SleepReadWindowDSTTests` (NY 25 h / 23 h days).
+- **Hygiene**: production-dead `isCardiacSparse`/`cardiacSparseEpochFrac` and the superseded bulk
+  `recomputeMetricsForEditedNights` removed; the orphan probe now also scans the Xiaomi import slot
+  and live Oura/Huami registry namespaces (missing them caused false-positive heal churn).
 
 ## 4. Apple Health write-back (outbound) reference
 
