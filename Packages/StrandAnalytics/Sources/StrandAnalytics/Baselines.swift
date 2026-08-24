@@ -450,8 +450,9 @@ public enum Baselines {
     /// that anchored too high: tap Recalibrate, and the Charge baseline re-learns from tonight onward.
     ///
     /// When `baselineEpoch <= 0` (the default / no recalibration) this is byte-identical to the plain
-    /// `foldHistory(_:cfg:)`. When `baselineEpoch` is nil it is read from UserDefaults via
-    /// `hrvBaselineEpoch()` so callers that already use the HRV config get recalibration for free.
+    /// `foldHistory(_:cfg:)`. When `baselineEpoch` is nil it resolves per metric via
+    /// `defaultBaselineEpoch(for:)` — the HRV family reads the HRV button's epoch, every other metric
+    /// the recovery/charge one — so callers get their OWN metric's recalibration for free.
     /// Diagnostic companion to the epoch-aware `foldHistory` (#731): how many nights that fold DROPS
     /// because they predate the recalibration epoch, plus the epoch itself as a `yyyy-MM-dd` day key
     /// (nil when no recalibration is set).
@@ -476,9 +477,22 @@ public enum Baselines {
         return (dropped, fmt.string(from: Date(timeIntervalSince1970: epoch)))
     }
 
+    /// The recalibration epoch a metric folds against when its caller doesn't pin one explicitly.
+    ///
+    /// HRV-family configs follow the "Recalibrate HRV baseline" button's epoch; EVERY other metric
+    /// follows the recovery/charge recalibration epoch. The previous blanket `hrvBaselineEpoch()`
+    /// default made this API a trap: folding resting-HR / resp / skin-temp / daytime aggregates
+    /// without an explicit epoch silently inherited the HRV button's epoch, so an HRV-only
+    /// recalibrate could discard pre-epoch nights from unrelated baselines (and the recovery epoch,
+    /// though written by its own recalibrate path, was never read as a default by anyone).
+    static func defaultBaselineEpoch(for cfg: MetricCfg) -> Double {
+        let hrvFamily = cfg == hrvCfg || cfg == readinessHRVLnCfg
+        return hrvFamily ? hrvBaselineEpoch() : recoveryBaselineEpoch()
+    }
+
     public static func foldHistory(_ values: [Double?], dayKeys: [String], cfg: MetricCfg,
                                    baselineEpoch: Double? = nil) -> BaselineState {
-        let epoch = baselineEpoch ?? hrvBaselineEpoch()
+        let epoch = baselineEpoch ?? defaultBaselineEpoch(for: cfg)
         guard epoch > 0 else { return foldHistory(values, cfg: cfg) }
 
         // Pre-build the day-start epoch (UTC) for each "yyyy-MM-dd" key once.
