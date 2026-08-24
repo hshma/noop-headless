@@ -19,6 +19,14 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
 
 ## Unreleased (this fork)
 
+- **Sleep stager measured against PSG truth; one study-backed term kept, one rejected.** The shipped
+  `SleepStagerV2` gained a graded late-night wake-propensity ramp (wake propensity rises across the
+  sleep episode — Dijk & Czeisler 1994/1995; wake bouts ~1.4× more frequent in the last two hours of
+  PSG nights, Lo et al. 2002), lifting four-class kappa 0.363 → 0.365 and wake sensitivity +0.6 pp
+  against human-scored hypnograms with zero movement in deep/REM fractions. A deep-emission low-HR
+  term (the documented N3-lowest-HR ordering) was implemented, measured at κ −0.036 and deep-bias
+  +2.45 pp worse, and rejected — its constant ships pinned at 0.0 with the measurement recorded on
+  it. Full attribution table: `Tools/SleepPSG --section variants`.
 - **The Android client has been removed from this fork.** This repo is now Apple-only: the macOS
   reference implementation plus the iOS sideload build (`NOOPiOS`), sharing the same Swift packages
   and analysis code. No Gradle/Kotlin sources ship here, and the default CI validates the Swift

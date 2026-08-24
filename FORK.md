@@ -611,6 +611,25 @@ Merge guards: hrFingerprint now coalesces ppgHrSample (`f457eece`) — upstream 
 the union; watermark advance gated on write success (`ff35a087`); tombstone written only after a
 confirmed delete (`8ac4253e`). All three change upstream-owned semantics deliberately.
 
+### 3.29 Sleep-stager accuracy loop: study-backed terms measured against PSG (fork, 2026-08-24)
+Two a-priori, literature-derived candidate terms were added to `SleepStagerV2` and each attributed solo
+against human-scored PSG (`Tools/SleepPSG`, PhysioNet sleep-accel, 31 subjects / 26 773 epochs):
+- **KEPT — late-night wake ramp** (`71eccb9a`): awake emission += `0.5 · max(0, c−0.70)/0.30`. Basis:
+  wake propensity rises across the sleep episode (Dijk & Czeisler 1994 Neurosci Lett 166:63–68;
+  Dijk & Czeisler 1995 J Neurosci 15:3526); PSG wake-bout count ~1.4× higher in the last two hours
+  (Lo et al. 2002 Physica A 306:209–16). Measured in-run: κ 0.363 → 0.365, wake sensitivity 30.84 →
+  31.41 %, pooled wake bias −4.92 → −4.78 pp; deep/REM fractions byte-identical.
+- **REJECTED — deep-HR z term** (candidate −0.4, shipped pinned at 0.0): κ 0.365 → 0.329 and pooled deep
+  bias +5.17 → +7.62 pp. The documented N3-lowest-HR ordering (PMID 24293767 / PMC3299415 / PMID
+  7895347) does not survive within-night z-scoring as a discriminator among gate-eligible flat epochs —
+  it pulled light into deep. The constant stays named-at-zero with the measurement recorded on it;
+  the harness reproduces it as `Variants.deepHRZTerm`.
+Final shipped recipe vs truth: **κ 0.365**, accuracy 59.8 %, deep F1 0.498, all four stage-fraction
+biases ≤ ~5 pp. `PortValidation` PASS (12 377/12 377 epoch labels). Upstream retuning any V2 emission
+must re-run this harness before shipping — the variant table is the decision instrument, κ alone is
+not (§ #437 lesson).
+
+
 ## 4. Apple Health write-back (outbound) reference
 
 Everything below is in `StrandiOS/Health/HealthKitBridge.swift` (line numbers approximate at time of
