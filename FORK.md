@@ -698,6 +698,15 @@ beats), latency MAE 61.6 vs 49.9.** Consistent with Edge's own documented held-o
 (κ 0.132 on DREAMT *with* beats; cutoffs proportion-calibrated by design, "NOT calibrated to
 maximise kappa"). Claim rejected; the comparator stays as a permanent variant row
 (`edge-cardio`) so any future revival of the claim can be re-checked in one command.
+**DREAMT confirmation (same day)**: after the reporter supplied PhysioNet `data_64Hz`
+(100 nights, wrist PPG-derived HR + IBI beats + 30 s PSG labels), a dedicated runner scored
+BOTH engines on identical inputs *with beats* — Edge's preferred condition: shipped V2
+**κ 0.207** (acc 52.0 %, subj κμ 0.203) vs Edge **κ 0.130** (acc 44.4 %, subj κμ 0.126;
+reproducing Edge's own published 0.128–0.132). All four per-stage F1s favor the shipped
+recipe (wake .354/.296, light .651/.602, deep .222/.161, REM .359/.246). Neither recipe's
+coefficients were tuned to this corpus. Integration remains rejected; the comparison is
+closed on open-data (no-beats), vendor-self-reported (beats), and independently-measured
+(beats) evidence alike.
 
 ## 4. Apple Health write-back (outbound) reference
 
