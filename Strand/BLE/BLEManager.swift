@@ -2107,7 +2107,11 @@ public final class BLEManager: NSObject, ObservableObject {
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.backfiller?.timeoutFired()
-            self.exitBackfilling(reason: zeroProgress ? "timeout-no-data" : "timeout")
+            // Zero-progress is judged AT FIRE TIME, not arm time: every offload frame re-arms this
+            // watchdog, so arm-time state would normally agree — but a stale capture here would feed
+            // the wrong exit reason to the three `reason ==` branches below.
+            let noData = (self.backfiller?.sessionRowsPersisted ?? 0) == 0
+            self.exitBackfilling(reason: noData ? "timeout-no-data" : "timeout")
         }
         backfillTimeout = item
         DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(seconds), execute: item)
@@ -2153,9 +2157,9 @@ public final class BLEManager: NSObject, ObservableObject {
             log("Abort sync: not connected — tearing down the local session only")
         }
         // The reason string is deliberately NOT one `exitBackfilling` classifies. Only "HISTORY_COMPLETE"
-        // stamps `lastSyncedAt` and only "timeout" raises a sync error; everything else falls through
-        // leaving both untouched — which is exactly right for an abort. A cancelled sync is neither a
-        // success nor a failure: nothing was lost, and the next sync re-offloads what was left.
+        // stamps `lastSyncedAt` and only the two timeout reasons raise a sync error; everything else falls
+        // through leaving both untouched — which is exactly right for an abort. A cancelled sync is neither
+        // a success nor a failure: nothing was lost, and the next sync re-offloads what was left.
         // If a future edit starts classifying more reasons, this one must stay in the fall-through.
         exitBackfilling(reason: "aborted by user")
     }
@@ -2209,7 +2213,7 @@ public final class BLEManager: NSObject, ObservableObject {
         if TestCentre.active(.connection), let bf = backfiller {
             let rows = bf.sessionRowsPersisted
             let result: String
-            if reason == "timeout" {
+            if reason == "timeout" || reason == "timeout-no-data" {
                 // #1466: an idle timeout that banked rows is a productive end, not a stall — the strap
                 // simply went quiet after handing everything over. Only rows=0 is a genuine stall. Calling
                 // both "stalled" made a healthy 17k-row night read as a failure in the log.
@@ -2339,12 +2343,15 @@ public final class BLEManager: NSObject, ObservableObject {
             // HISTORY_COMPLETE slices would otherwise reset the streak on every slice and never engage the
             // 6-per-connection cap. The streak is cleared only once shouldAutoContinue proves we're actually
             // caught up — inside maybeAutoContinueBackfill's else path, fired below for BOTH exit reasons.
-        } else if reason == "timeout" {
+        } else if reason == "timeout" || reason == "timeout-no-data" {
             // #580: distinguish a genuine WHOOP-4 "strap went quiet mid-sync" from a WHOOP 5/MG whose
             // firmware acks SEND_HISTORICAL_DATA but never emits a single type-0x2F offload frame. The
             // 5/MG case isn't a failure — live HR is streaming fine over 0x2A37, the history offload is
             // just experimental/empty on that firmware. "Banked" = this offload made ANY offload progress
             // (chunks acked, rows persisted, or deep packets seen); an empty 5/MG offload has none.
+            // "timeout-no-data" (the 25 s zero-progress watchdog) routes here too: it IS the
+            // delivered-nothing case — a WHOOP 4 whose ring wedged must still surface the honest sync
+            // error, and a silent 5/MG offload must still count toward the empty-offload streak.
             let bankedThisOffload = BLEManager.offloadBankedAnything(
                 chunks: state.syncChunksThisSession,
                 rows: backfiller?.sessionRowsPersisted ?? 0,
@@ -2391,7 +2398,7 @@ public final class BLEManager: NSObject, ObservableObject {
         // this safe: a genuinely caught-up strap (newest within behindGapSeconds of the frontier and 0 rows)
         // returns false and stops; that else path is also where the consecutive streak is cleared. Bounded
         // by the consecutive-cap and the spin-detector inside the pure predicate either way.
-        if reason == "timeout" || reason == "HISTORY_COMPLETE" {
+        if reason == "timeout" || reason == "timeout-no-data" || reason == "HISTORY_COMPLETE" {
             // #1146: pass the ONCE-captured `persistedSensorRows` verdict (snapshotted at function scope
             // above) — NOT a fresh `backfiller.sessionRowsPersisted` read. The live counter can be mutated by
             // trailing frames / a re-kicked session across the offload boundary, so re-reading it here let an
