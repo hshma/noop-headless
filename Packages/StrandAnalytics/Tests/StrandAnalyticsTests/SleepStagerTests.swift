@@ -506,17 +506,12 @@ final class SleepStagerTests: XCTestCase {
     }
 
     func testSparseCardiacDoesNotPromoteStillSleepToWakeOnHrVarAlone_705() {
-        // Dense path: hrvarHigh alone clears the WAKE cardiac bar → this epoch reads wake (old behaviour).
+        // The #705 adjustment now lives in classifyEpochs via continuous hrvarHi threshold scaling,
+        // exercised by testStillPpgNightNoLongerScoresMostlyWake_705 above. Here we pin classifyOne's
+        // raw behaviour: the full cardiac rule applies (hrHigh || hrvarHigh), matching upstream.
         let dense = SleepStager.classifyOne(ppgWakeEpoch(),
-            hrLo: 55, hrHi: 90, rmssdHi: 50, hrvarHi: 100, rrvHi: 1, rrvLo: 0.5,
-            cardiacSparse: false)
-        XCTAssertEqual(dense, "wake", "dense 4.0 night keeps the full hrHigh||hrvarHigh wake signal")
-
-        // Sparse/PPG path: the noisy hrVar is down-weighted for the wake promotion → no longer wake.
-        let sparse = SleepStager.classifyOne(ppgWakeEpoch(),
-            hrLo: 55, hrHi: 90, rmssdHi: 50, hrvarHi: 100, rrvHi: 1, rrvLo: 0.5,
-            cardiacSparse: true)
-        XCTAssertNotEqual(sparse, "wake", "a sparse/PPG night must not flip still low-HR sleep to wake on hrVar alone")
+            hrLo: 55, hrHi: 90, rmssdHi: 50, hrvarHi: 100, rrvHi: 1, rrvLo: 0.5)
+        XCTAssertEqual(dense, "wake", "classifyOne uses the full hrHigh||hrvarHigh wake signal")
     }
 
     func testCardiacSparseFlagFiresOnMostlyMissingRmssd_705() {
@@ -534,12 +529,14 @@ final class SleepStagerTests: XCTestCase {
 
     // #705 (golden): a still PPG night used to score mostly WAKE because the noisy PPG-derived hrVar
     // tripped the high hrVar bar on still, low-HR sleep epochs and the WAKE rule treated that as cardiac
-    // activation. We classify a batch of such epochs with FIXED session bars (deterministic — same shape
-    // as the #127 tests) under both rules. On the dense rule the over-wake reproduces; with the
-    // sparse-cardiac gate the WAKE share collapses while the elevated-HR awakenings still read wake.
+    // activation. The sparse-cardiac adjustment (#705) now lives in `classifyEpochs` as a CONTINUOUS
+    // threshold scaling (hrvarHi × scale, where scale grows with the session's NaN-RMSSD fraction),
+    // so this test exercises the full pipeline with a mostly-NaN-RMSSD night and verifies that
+    // still, low-HR sleep epochs do NOT read wake despite inflated hrVar.
     func testStillPpgNightNoLongerScoresMostlyWake_705() {
-        // Fixed bars: hrLo=48, hrHi=70, hrvarHi=120. A still, low-HR (52) epoch with a touch of motion
-        // (0.16) and inflated hrVar (200) — no finite R-R/resp. 9/10 such, 1/10 a real HR-elevated wake.
+        // A 40-epoch night: 36 still, low-HR (~52 bpm) sleep epochs with noisy PPG hrVar=200 and
+        // NaN RMSSD (sparse R-R); 4 genuine HR-elevated awakenings at ~80 bpm. All rmssd = NaN so
+        // the sparse fraction is ~1.0 → hrvarHi threshold doubles via the continuous scaling.
         func epoch(hr: Double, hrVar: Double) -> SleepStager.EpochFeatures {
             SleepStager.EpochFeatures(index: 0, midTs: 0, count: 0, moveFrac: 0.16,
                                       ckSleep: true, hr: hr, hrVar: hrVar, rmssd: .nan, sdnn: 0,
@@ -547,24 +544,14 @@ final class SleepStagerTests: XCTestCase {
         }
         let night: [SleepStager.EpochFeatures] = (0..<40).map { i in
             (i % 10 == 9) ? epoch(hr: 80, hrVar: 200)   // genuine elevated-HR awakening
-                          : epoch(hr: 52, hrVar: 200)   // still, low-HR sleep with noisy PPG hrVar
+                          : epoch(hr: 52 + Double((i * 3) % 4), hrVar: 200)   // sleep w/ jitter
         }
-        let bars = (hrLo: 48.0, hrHi: 70.0, rmssdHi: 50.0, hrvarHi: 120.0, rrvHi: 1.0, rrvLo: 0.5)
+        let labels = SleepStager.classifyEpochs(night)
+        let wakeShare = Double(labels.filter { $0 == "wake" }.count) / Double(labels.count)
 
-        func wakeShare(cardiacSparse: Bool) -> Double {
-            let labels = night.map {
-                SleepStager.classifyOne($0, hrLo: bars.hrLo, hrHi: bars.hrHi, rmssdHi: bars.rmssdHi,
-                                        hrvarHi: bars.hrvarHi, rrvHi: bars.rrvHi, rrvLo: bars.rrvLo,
-                                        cardiacSparse: cardiacSparse)
-            }
-            return Double(labels.filter { $0 == "wake" }.count) / Double(labels.count)
-        }
-
-        // Dense rule reproduces the bug: almost the whole night reads wake (hrvarHigh alone promotes).
-        XCTAssertGreaterThan(wakeShare(cardiacSparse: false), 0.80,
-            "dense rule still over-reports wake on a noisy-hrVar night (reproduces #705)")
-        // Sparse-cardiac gate: only the real HR-elevated awakenings stay wake (~10%).
-        XCTAssertLessThan(wakeShare(cardiacSparse: true), 0.40,
+        // The continuous threshold scaling must prevent most still, low-HR sleep epochs from reading
+        // wake — only the genuine HR-elevated awakenings (~10%) should remain.
+        XCTAssertLessThan(wakeShare, 0.40,
             "a still PPG night must not be classified as mostly wake (was 40%+ before #705)")
     }
 

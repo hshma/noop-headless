@@ -139,20 +139,19 @@ final class SleepStagerRespEvidenceTests: XCTestCase {
     func testClassificationIsIdenticalToThePreFixPredicates() {
         func legacy(_ f: SleepStager.EpochFeatures,
                     hrLo: Double?, hrHi: Double?, rmssdHi: Double?, hrvarHi: Double?,
-                    rrvHi: Double?, rrvLo: Double?, cardiacSparse: Bool) -> String {
+                    rrvHi: Double?, rrvLo: Double?) -> String {
             let hasHR = f.hr.isFinite
             let hrLow = hasHR && hrLo != nil && f.hr <= hrLo!
             let hrHigh = hasHR && hrHi != nil && f.hr >= hrHi!
             let parasympOK = (!f.rmssd.isFinite) || (rmssdHi != nil && f.rmssd >= rmssdHi!)
             let hrvarHigh = f.hrVar.isFinite && hrvarHi != nil && f.hrVar >= hrvarHi!
             let cardiacActivated = hrHigh || hrvarHigh
-            let cardiacActivatedForWake = cardiacSparse ? hrHigh : cardiacActivated
             // The two predicates this change replaced, exactly as they were.
             let rrvIrregular = f.rrv.isFinite && rrvHi != nil && f.rrv >= rrvHi!
             let rrvRegular = (!f.rrv.isFinite) || (rrvLo != nil && f.rrv <= rrvLo!)
             let still = f.moveFrac <= SleepStager.stageStillMoveFrac
             let moving = f.moveFrac >= SleepStager.stageWakeMoveFrac
-            if moving && (cardiacActivatedForWake || !hasHR) { return "wake" }
+            if moving && (cardiacActivated || !hasHR) { return "wake" }
             if still && parasympOK && hrLow && rrvRegular { return "deep" }
             if still && cardiacActivated && rrvIrregular { return "rem" }
             if still && hrHigh && hrvarHigh && !f.rrv.isFinite { return "rem" }
@@ -175,33 +174,30 @@ final class SleepStagerRespEvidenceTests: XCTestCase {
                         for rmssd in [Double.nan, 10, 80] {
                             // NaN (never measured), below/at/between/at/above the bars.
                             for rrv in [Double.nan, 0.2, 0.5, 0.75, 1.0, 2.0] {
-                                for sparse in [false, true] {
-                                    let f = feature(moveFrac: moveFrac, hr: hr, hrVar: hrVar,
-                                                    rmssd: rmssd, rrv: rrv)
-                                    let new = SleepStager.classifyOne(
-                                        f, hrLo: 55, hrHi: 90, rmssdHi: 50, hrvarHi: 10,
-                                        rrvHi: bars.hi, rrvLo: bars.lo, cardiacSparse: sparse)
-                                    let old = legacy(f, hrLo: 55, hrHi: 90, rmssdHi: 50, hrvarHi: 10,
-                                                     rrvHi: bars.hi, rrvLo: bars.lo,
-                                                     cardiacSparse: sparse)
-                                    XCTAssertEqual(new, old,
-                                        "label changed for move=\(moveFrac) hr=\(hr) hrVar=\(hrVar) " +
-                                        "rmssd=\(rmssd) rrv=\(rrv) sparse=\(sparse) " +
-                                        "bars=(\(String(describing: bars.lo)), " +
-                                        "\(String(describing: bars.hi)))")
-                                    if rrv.isFinite,
-                                       let lo = bars.lo, let hi = bars.hi, rrv >= hi, rrv <= lo {
-                                        sawBothPreFixBooleansTrue = true
-                                    }
-                                    checked += 1
+                                let f = feature(moveFrac: moveFrac, hr: hr, hrVar: hrVar,
+                                                rmssd: rmssd, rrv: rrv)
+                                let new = SleepStager.classifyOne(
+                                    f, hrLo: 55, hrHi: 90, rmssdHi: 50, hrvarHi: 10,
+                                    rrvHi: bars.hi, rrvLo: bars.lo)
+                                let old = legacy(f, hrLo: 55, hrHi: 90, rmssdHi: 50, hrvarHi: 10,
+                                                 rrvHi: bars.hi, rrvLo: bars.lo)
+                                XCTAssertEqual(new, old,
+                                    "label changed for move=\(moveFrac) hr=\(hr) hrVar=\(hrVar) " +
+                                    "rmssd=\(rmssd) rrv=\(rrv) " +
+                                    "bars=(\(String(describing: bars.lo)), " +
+                                    "\(String(describing: bars.hi)))")
+                                if rrv.isFinite,
+                                   let lo = bars.lo, let hi = bars.hi, rrv >= hi, rrv <= lo {
+                                    sawBothPreFixBooleansTrue = true
                                 }
+                                checked += 1
                             }
                         }
                     }
                 }
             }
         }
-        XCTAssertEqual(checked, 7 * 4 * 4 * 3 * 3 * 6 * 2)
+        XCTAssertEqual(checked, 7 * 4 * 4 * 3 * 3 * 6)
         // The grid is only worth more than the old one if it actually visits the cell that motivated it.
         XCTAssertTrue(sawBothPreFixBooleansTrue,
                       "the grid must reach `rrvIrregular && rrvRegular` — otherwise the coincident-bar "

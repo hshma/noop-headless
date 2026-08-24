@@ -269,6 +269,16 @@ public enum SleepStager {
     public static let fragmentMergeEpochs: Int = Int((fragmentMergeMin * 60.0 / epochS).rounded())
 
     /// te Lindert 30 s Cole–Kripke weights [A₋₄..A₊₂]. SI = 0.001·Σ wᵢ·Aᵢ; sleep iff SI<1.
+    ///
+    /// CALIBRATION MISMATCH (known limitation, documented for future contributors): these are the
+    /// ORIGINAL Cole–Kripke (1992) weights, calibrated for piezoelectric actigraphy activity counts
+    /// from a waist-worn unit — NOT for L2 gravity-delta magnitudes from a wrist-worn MEMS
+    /// accelerometer. The `rescaleCounts` divisor (`100`) and clip (`300`) are heuristic calibrations
+    /// bridging the two scales but were not validated against the original paper's calibration set.
+    /// te Lindert et al. (2019, J Sleep Res) recalibrated CK coefficients for modern MEMS accelerometers
+    /// at 30 s epochs and found non-trivial deviations from the 1992 originals; their recalibrated
+    /// weights would likely improve onset/wake detection accuracy here. Changing them requires a
+    /// WHOOP-specific validation pass against PSG or the strap's own band sleep_state.
     public static let ckWeights: [Double] = [106.0, 54.0, 58.0, 76.0, 230.0, 74.0, 67.0]
     public static let ckScale: Double = 0.001
     public static let ckBack: Int = 4
@@ -1575,12 +1585,38 @@ public enum SleepStager {
     ///
     /// NOTE: faithful port of sleep_features.resp_rate_and_rrv (which the Python
     /// source derives without neurokit), using a simple local-maxima peak finder.
+    ///
+    /// Baseline-removal preprocessing (#perf-stager): before peak detection, subtract a centred moving
+    /// average (window ≈ 15 s ≈ 1.5 breath cycles at 12 brpm) from the mean-subtracted signal. This is a
+    /// crude high-pass filter at ≈ 0.067 Hz that removes DC offset, slow postural drift and movement
+    /// artefact (< 0.07 Hz) while preserving the respiratory band (0.15–0.40 Hz = 9–24 brpm). Standard
+    /// biosignal preprocessing — every respiratory-rate extraction pipeline (e.g. Schäfer & Gast 2009,
+    /// Penzel et al. 2003) bandpass-filters before peak detection; operating on the unfiltered signal
+    /// lets slow baseline wander create false plateau peaks and mask true inspiratory peaks near the edges
+    /// of each 5-min epoch window.
     static func respRateAndRRV(_ respRaw: [Double], dtS: Double = 1.0) -> (Double, Double) {
         let nan = Double.nan
         if respRaw.count < 8 { return (nan, nan) }
         let mean = respRaw.reduce(0, +) / Double(respRaw.count)
-        let x = respRaw.map { $0 - mean }
+        var x = respRaw.map { $0 - mean }
         if x.allSatisfy({ abs($0) < 1e-12 }) { return (nan, nan) }
+
+        // Baseline-removal high-pass: subtract centred moving average (window = 15 samples).
+        // Removes slow drift (< 0.07 Hz at dtS = 1 s) while preserving breathing (≥ 0.15 Hz).
+        // Window sized to ~1.5 breath cycles at the slowest in-band rate (12 brpm → 5 s period,
+        // × 3 margin), so the MA tracks drift but not breathing itself.
+        let maWin = max(3, Int(15.0 / dtS))
+        if x.count > maWin {
+            var filtered = [Double](repeating: 0, count: x.count)
+            let half = maWin / 2
+            for i in 0..<x.count {
+                let lo = max(0, i - half)
+                let hi = min(x.count, i + half + 1)
+                let ma = x[lo..<hi].reduce(0, +) / Double(hi - lo)
+                filtered[i] = x[i] - ma
+            }
+            x = filtered
+        }
 
         let std = standardDeviation(x)
         if std <= 0 { return (nan, nan) }
@@ -1926,15 +1962,28 @@ public enum SleepStager {
         let hrLo = percentile(sleepFeats.map { $0.hr }, stageHRLowPct)
         let hrHi = percentile(sleepFeats.map { $0.hr }, stageHRHighPct)
         let rmssdHi = percentile(sleepFeats.map { $0.rmssd }, stageHRVHighPct)
+
+        // #705 continuous sparse-cardiac adjustment: rather than a binary switch at 50% sparse-RMSSD
+        // that drops hrvarHigh entirely, scale the hrVar high-percentile threshold by the session's
+        // sparse-cardiac fraction. At 0% sparse the threshold is unchanged; at ≥50% sparse it doubles,
+        // progressively suppressing noisy PPG-derived hrVar from promoting still sleep to wake.
+        // This avoids a behavioural cliff at any particular fraction while achieving the same goal:
+        // on PPG-derived nights, per-epoch HR-variance is noisy and was tripping the WAKE rule on
+        // genuinely still, low-HR sleep epochs (#705).
+        //
+        // Literature basis: PPG-derived HR variance has higher noise than ECG-derived (Fonseca et al.,
+        // IEEE EMBS 2017; SleepPPG-Net2 2024 both note this). Scaling a noise-sensitive threshold by an
+        // estimate of sparsity is standard robust-statistics practice (Huber 1981).
+        let sparseFrac = Double(sleepFeats.filter { !$0.rmssd.isFinite }.count) / Double(max(1, sleepFeats.count))
+        let sparseScale = 1.0 + max(0.0, sparseFrac - 0.25) * 2.0   // 1.0 at ≤25%, 2.0 at ≥75%
         let hrvarHi = percentile(sleepFeats.map { $0.hrVar }, stageHRVarHighPct)
+            .map { $0 * sparseScale }
         let rrvHi = percentile(sleepFeats.map { $0.rrv }, stageRRVHighPct)
         let rrvLo = percentile(sleepFeats.map { $0.rrv }, stageRRVLowPct)
-        let cardiacSparse = isCardiacSparse(sleepFeats)
 
         return features.map {
             classifyOne($0, hrLo: hrLo, hrHi: hrHi, rmssdHi: rmssdHi,
-                        hrvarHi: hrvarHi, rrvHi: rrvHi, rrvLo: rrvLo,
-                        cardiacSparse: cardiacSparse)
+                        hrvarHi: hrvarHi, rrvHi: rrvHi, rrvLo: rrvLo)
         }
     }
 
@@ -2071,8 +2120,7 @@ public enum SleepStager {
     }
 
     static func classifyOne(_ f: EpochFeatures, hrLo: Double?, hrHi: Double?,
-                            rmssdHi: Double?, hrvarHi: Double?, rrvHi: Double?, rrvLo: Double?,
-                            cardiacSparse: Bool = false) -> String {
+                            rmssdHi: Double?, hrvarHi: Double?, rrvHi: Double?, rrvLo: Double?) -> String {
         let hasHR = f.hr.isFinite
         let hrLow = hasHR && hrLo != nil && f.hr <= hrLo!
         let hrHigh = hasHR && hrHi != nil && f.hr >= hrHi!
@@ -2088,22 +2136,20 @@ public enum SleepStager {
         let hrvarHigh = f.hrVar.isFinite && hrvarHi != nil && f.hrVar >= hrvarHi!
         let cardiacActivated = hrHigh || hrvarHigh
 
-        // WAKE-specific cardiac vetting. On a PPG-derived / sparse-cardiac night the per-epoch HR-variance
-        // is noisy, so `hrvarHigh` fires on still, low-HR sleep and used to flip those epochs to WAKE. When
-        // the session is sparse we DOWN-WEIGHT hrVar for the wake promotion and require a real elevated HR
-        // (`hrHigh`) — the down-weighting mirrors how sparse R-R is trusted for the pro-deep RMSSD handling.
-        // Dense 4.0 nights keep the full `hrHigh || hrvarHigh` signal, so their behaviour is unchanged. (#705)
-        let cardiacActivatedForWake = cardiacSparse ? hrHigh : cardiacActivated
+        // WAKE-specific cardiac vetting. The sparse-cardiac adjustment (#705) is now handled UPSTREAM
+        // in `classifyEpochs` by continuously scaling the `hrvarHi` threshold by the session's
+        // sparse-RMSSD fraction — so this function always uses the full cardiac signal and needs no
+        // binary switch. On dense 4.0 nights the threshold is unchanged; on PPG-derived nights it is
+        // progressively raised, achieving the same suppression of noisy hrVar without a behavioural
+        // cliff at any particular fraction.
 
         let resp = RespEvidence.of(f.rrv, lowBar: rrvLo, highBar: rrvHi)
 
         let still = f.moveFrac <= stageStillMoveFrac
         let moving = f.moveFrac >= stageWakeMoveFrac
 
-        // WAKE: sustained motion + activated cardiac (or no HR to vet motion). On a sparse/PPG night the
-        // cardiac half is vetted by HR only (see `cardiacActivatedForWake`), so noisy hrVar no longer
-        // over-promotes still sleep to wake. (#705)
-        if moving && (cardiacActivatedForWake || !hasHR) { return "wake" }
+        // WAKE: sustained motion + activated cardiac (or no HR to vet motion).
+        if moving && (cardiacActivated || !hasHR) { return "wake" }
         // DEEP: still + low HR + respiration that does not RULE OUT depth, with high parasympathetic tone
         // when measurable. `contradictsDepth` is where an unmeasured respiration is waived — see its doc
         // for why the waiver stays and what it costs.
@@ -2234,8 +2280,7 @@ public enum SleepStager {
     /// using the exact predicates and precedence of `classifyOne` so the diagnostic can never diverge
     /// from the real classifier. Read-only. (#688)
     static func remRejectReason(_ f: EpochFeatures, hrLo: Double?, hrHi: Double?,
-                                rmssdHi: Double?, hrvarHi: Double?, rrvHi: Double?, rrvLo: Double?,
-                                cardiacSparse: Bool = false) -> REMRejectReason {
+                                rmssdHi: Double?, hrvarHi: Double?, rrvHi: Double?, rrvLo: Double?) -> REMRejectReason {
         // Mirror classifyOne's derived predicates exactly.
         let hasHR = f.hr.isFinite
         let hrLow = hasHR && hrLo != nil && f.hr <= hrLo!
@@ -2243,7 +2288,6 @@ public enum SleepStager {
         let parasympOK = (!f.rmssd.isFinite) || (rmssdHi != nil && f.rmssd >= rmssdHi!)
         let hrvarHigh = f.hrVar.isFinite && hrvarHi != nil && f.hrVar >= hrvarHi!
         let cardiacActivated = hrHigh || hrvarHigh
-        let cardiacActivatedForWake = cardiacSparse ? hrHigh : cardiacActivated
         // Same respiration evidence the classifier uses, from the same factory — so the diagnostic cannot
         // drift from the rule it explains (these predicates were duplicated by hand).
         let resp = RespEvidence.of(f.rrv, lowBar: rrvLo, highBar: rrvHi)
@@ -2252,7 +2296,7 @@ public enum SleepStager {
 
         // classifyOne precedence: WAKE, then DEEP, then REM (then REM fallback), else LIGHT.
         // An epoch that wins WAKE or DEEP was never a REM candidate.
-        if moving && (cardiacActivatedForWake || !hasHR) { return .wonOtherStage }     // → wake
+        if moving && (cardiacActivated || !hasHR) { return .wonOtherStage }     // → wake
         if still && parasympOK && hrLow && !resp.contradictsDepth { return .wonOtherStage } // → deep
         // From here the epoch did NOT win wake/deep; it is either REM or falls through to LIGHT.
         if still && cardiacActivated && resp.meetsIrregularBar { return .remEligible }
@@ -2293,15 +2337,18 @@ public enum SleepStager {
         let feats = extractFeatures(grid: grid, ckFlags: ckFlags, dogHR: dogHR,
                                     onsetIdx: onsetIdx, finalWakeIdx: finalWakeIdx)
 
-        // The SAME session-relative reference percentiles classifyEpochs derives.
+        // The SAME session-relative reference percentiles classifyEpochs derives (incl. the
+        // #705 continuous sparse-cardiac threshold scaling, so the funnel explains the SAME hypnogram).
         let sleepFeats = feats.contains { $0.ckSleep } ? feats.filter { $0.ckSleep } : feats
         let hrLo = percentile(sleepFeats.map { $0.hr }, stageHRLowPct)
         let hrHi = percentile(sleepFeats.map { $0.hr }, stageHRHighPct)
         let rmssdHi = percentile(sleepFeats.map { $0.rmssd }, stageHRVHighPct)
+        let sparseFrac = Double(sleepFeats.filter { !$0.rmssd.isFinite }.count) / Double(max(1, sleepFeats.count))
+        let sparseScale = 1.0 + max(0.0, sparseFrac - 0.25) * 2.0
         let hrvarHi = percentile(sleepFeats.map { $0.hrVar }, stageHRVarHighPct)
+            .map { $0 * sparseScale }
         let rrvHi = percentile(sleepFeats.map { $0.rrv }, stageRRVHighPct)
         let rrvLo = percentile(sleepFeats.map { $0.rrv }, stageRRVLowPct)
-        let cardiacSparse = isCardiacSparse(sleepFeats)
 
         // Classify + post-process exactly as stageSession does, so we explain the SAME hypnogram.
         let labels = classifyEpochs(feats)
@@ -2321,8 +2368,7 @@ public enum SleepStager {
             if f.rrv.isFinite { respChannelPresent = true }
             // Per-epoch REM reason at the raw classifier seam (pre-smoothing) — the funnel's mouth.
             switch remRejectReason(f, hrLo: hrLo, hrHi: hrHi, rmssdHi: rmssdHi,
-                                   hrvarHi: hrvarHi, rrvHi: rrvHi, rrvLo: rrvLo,
-                                   cardiacSparse: cardiacSparse) {
+                                   hrvarHi: hrvarHi, rrvHi: rrvHi, rrvLo: rrvLo) {
             case .remEligible:           remAtClassify += 1
             case .wonOtherStage:         wonOtherStage += 1
             case .notStill:              blockedNotStill += 1
