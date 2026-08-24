@@ -675,6 +675,19 @@ the messages did not mention; all fixed:
   `recomputeMetricsForEditedNights` removed; the orphan probe now also scans the Xiaomi import slot
   and live Oura/Huami registry namespaces (missing them caused false-positive heal churn).
 
+### 3.31 Deep/light rebalance measured against PSG (fork, 2026-08-24, `e73d6c02`)
+User-visible "light under-reported" traced to the deep over-call's mirror: pooled biases were
+deep +5.17 pp / light −4.60 pp — one misallocation. Five single-lever candidates (gate threshold
+0.20/0.22, gate slope 8, prior 0.15, sticky self-loop 0.80) plus two additivity probes were measured
+via `Tools/SleepPSG --section variants`; the winner ships both halves:
+- `priorDeep` log(0.18) → **log(0.15)** — adult-N3 population low end (Ohayon 2004; Lancet Respir Med
+  2019 norms);
+- `deepGateThresh` 0.25 → **0.20** — restored to the recipe's own documented pre-promotion value.
+Measured: **κ 0.365 → 0.377**, accuracy 61.8 %, deep bias **+5.17 → +0.09 pp** (13.85 % predicted vs
+13.76 % true), light F1 0.623 → 0.691; wake/REM byte-stable. Losing levers remain as harness variants.
+On the reporter's own Aug-24 night: light 174 → 183 min, deep 132 → 124 min. Upstream retuning priors
+or the deep gate must re-run the harness first (§3.29 rule).
+
 ## 4. Apple Health write-back (outbound) reference
 
 Everything below is in `StrandiOS/Health/HealthKitBridge.swift` (line numbers approximate at time of

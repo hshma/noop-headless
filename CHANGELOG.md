@@ -17,6 +17,14 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
 
 ---
 
+## Unreleased (this fork)
+
+- **Light/deep balance fixed against PSG truth.** The stager over-called deep sleep (+5.2 pp) at
+  light's expense (−4.6 pp) — the "light looks under-reported" symptom. The deep prior now sits at
+  the adult population low end and the deep gate is restored to its original value; measured on the
+  31-subject human-scored benchmark: kappa 0.365 → **0.377**, accuracy 61.8 %, deep bias essentially
+  eliminated (+0.09 pp), light recall up, wake/REM untouched.
+
 ## 10.5.1 (this fork)
 
 **Sleep-sync latency fixes — for the "my sleep doesn't show up until late in the day" reports.**
