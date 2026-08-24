@@ -72,6 +72,10 @@ struct RecipeConfig: Equatable {
     var remZhv: Double, remZmv: Double, remZhr: Double
     var awakeZmv: Double, awakeZhv: Double, awakeZhr: Double
 
+    /// Late-night wake-propensity ramp (see `SleepStagerV2.wakeRamp*` for the physiology).
+    var wakeRampStartFraction: Double
+    var wakeRampWeight: Double
+
     /// Transition matrix (rows = from, cols = to).
     var transition: [String: [String: Double]]
 
@@ -92,9 +96,10 @@ struct RecipeConfig: Equatable {
         jerkFloorMoveMult: 38.0, jerkFloorGateMult: 55.0, motionGateBoost: 2.0,
         respWeight: 0.6,
         awakeDeadzone: 0.0,
-        deepZhv: -1.1, deepZhr: 0.0, deepZmv: -0.5,
+        deepZhv: -1.1, deepZhr: -0.4, deepZmv: -0.5,
         remZhv: 0.6, remZmv: -0.6, remZhr: 0.4,
         awakeZmv: 1.0, awakeZhv: 0.8, awakeZhr: 0.4,
+        wakeRampStartFraction: 0.70, wakeRampWeight: 0.5,
         transition: [
             "deep":  ["deep": 0.86, "rem": 0.007, "light": 0.126, "awake": 0.007],
             "rem":   ["deep": 0.005, "rem": 0.88, "light": 0.10, "awake": 0.015],
@@ -372,9 +377,11 @@ enum V2Recipe {
     }
 
     static func cyclePrior(_ c: Double, _ minutesSinceOnset: Double, _ cfg: RecipeConfig) -> [String: Double] {
-        ["deep": 1.2 * max(0.0, 1.0 - c / 0.55),
-         "rem": 1.0 * c - remLatencyGuard(minutesSinceOnset, cfg),
-         "light": 0.0, "awake": 0.0]
+        let wakeRamp = cfg.wakeRampWeight * max(0.0, (c - cfg.wakeRampStartFraction))
+            / max(1e-9, 1.0 - cfg.wakeRampStartFraction)
+        return ["deep": 1.2 * max(0.0, 1.0 - c / 0.55),
+                "rem": 1.0 * c - remLatencyGuard(minutesSinceOnset, cfg),
+                "light": 0.0, "awake": wakeRamp]
     }
 
     static func sustainedSleepOnset(_ labels: [String], _ cfg: RecipeConfig) -> Int? {

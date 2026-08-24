@@ -20,10 +20,12 @@ import WhoopProtocol
 //
 // Where V1 runs a percentile-band classifier + median smoothing + physiology re-imposition over a
 // Cole–Kripke actigraphy grid, V2 stages each 30 s epoch from:
-//   1. per-night z-scored cardiorespiratory emissions (HR / HR-variability / movement);
+//   1. per-night z-scored cardiorespiratory emissions (HR / HR-variability / movement), including a
+//      negative HR-z term on DEEP (below-the-night's-own-mean HR promotes deep);
 //   2. a per-night DEEP gate on the 11-min HR-flatness percentile (the strongest deep-vs-light separator);
 //   3. a soft sleep-cycle prior (deep concentrated early as a fraction of the session; REM rising with that
-//      same fraction, minus a REM-latency guard that decays over the first 60 MINUTES after sleep onset);
+//      same fraction, minus a REM-latency guard that decays over the first 60 MINUTES after sleep onset;
+//      and WAKE propensity rising across the final third of the session);
 //   4. a peak-motion (jerk) wake gate, thresholded RELATIVE to the night's own quiescent jerk floor — so
 //      it self-calibrates to the strap's gravity-decode scale and the wearer's fit, not a fixed g;
 //   5. an RR-RSA respiration-regularity term (regular breathing → deep, irregular → REM);
@@ -191,6 +193,54 @@ public enum SleepStagerV2 {
 
     /// Weight of the RSA respiration-regularity term (regular → deep, irregular → REM).
     static let respWeight = 0.6
+
+    /// DEEP-emission coefficient on the per-night z-scored epoch-mean HR. NEGATIVE: an epoch whose mean HR
+    /// sits below the night's own mean is pushed toward deep, one above it away from deep — the same
+    /// relative-HR ordering the REM emission already encodes with `+0.4` (REM ≈ wake-level sympathetic
+    /// tone). Mirrors the REM term's magnitude for symmetry.
+    ///
+    /// PHYSIOLOGICAL BASIS (the stage-ordering of mean heart rate across sleep):
+    ///  - Sleep 2013;36(11):1787–97 (PMID 24293767), "Circadian variation of heart rate variability across
+    ///    sleep stages": sleep onset and progression to deeper NREM stages shift cardiac regulation toward
+    ///    greater parasympathetic modulation (lower HR); REM shifts it back toward sympathetic (higher HR).
+    ///  - PMC3299415, "Modulation of the sympatho-vagal balance during sleep" (Sleep Sci 2012): LF/HF
+    ///    reaches its MINIMUM in N3 and rises again in REM — deepest sleep carries the lowest, most
+    ///    vagally-dominated heart rate of the night.
+    ///  - PMID 7895347 (Circulation 1995), HRV during specific sleep stages: vagal dominance in NREM,
+    ///    REM reverting toward wake-like balance.
+    /// The shipped recipe previously gave DEEP no direct HR evidence at all (`deepZhr` shipped at 0.0) even
+    /// though its own config plumbed the slot; among gate-eligible flat-HR epochs the label was decided by
+    /// variance and priors alone. This term supplies the documented discriminator. A-priori magnitude (not
+    /// fit to labels): −0.4, the exact mirror of the REM emission's +0.4 zhrv.
+    static let deepHRZCoefficient: Double = -0.4
+
+    /// Late-night WAKE-propensity ramp (fraction of session at which the ramp begins, and its full weight
+    /// at c=1). Adds a graded positive term to the AWAKE emission across the FINAL third of the night:
+    /// zero at/below `wakeRampStartFraction`, rising linearly to `wakeRampWeight` at c=1.
+    ///
+    /// PHYSIOLOGICAL BASIS (wake propensity is not flat across a sleep episode — it rises toward its end):
+    ///  - Dijk & Czeisler 1994, Neurosci Lett 166:63–68 (PMID 8190360), "Paradoxical timing of the circadian
+    ///    rhythm of sleep propensity": during entrainment the circadian pacemaker and sleep homeostat are
+    ///    phased so a consolidated sleep bout is maintained through the night and a consolidated WAKE bout
+    ///    begins at the habitual wake time — i.e. the circadian drive opposing sleep strengthens across the
+    ///    latter part of a normal sleep episode.
+    ///  - Dijk & Czeisler 1995, J Neurosci 15(5):3526: slow-wave activity declines and REM predominance
+    ///    rises across the sleep episode under combined homeostatic + circadian control — the architecture
+    ///    lightens as the episode progresses.
+    ///  - Lo et al. 2002, Physica A 306:209–16, "Dynamics of sleep-wake transitions during sleep" (39 full
+    ///    nights, 20 healthy PSG subjects): the NUMBER of wake bouts in the LAST two hours of sleep is ~1.4×
+    ///    that of the first two hours, and the characteristic sleep-bout duration shrinks 27→22→18 min
+    ///    across thirds — wake intrusions measurably concentrate late.
+    /// The shipped recipe's only clock-aware prior terms pushed deep EARLY and REM LATE; awake had none, so
+    /// still, low-cardiac-arousal wake epochs near morning were structurally scored light/deep — the
+    /// measured wake under-call this corrects (sleep-accel baseline: pooled wake bias −4.92 pp, sensitivity
+    /// ~31%). A-priori shape (not fit to labels): start where the last third begins (c=0.70, ≈ the final
+    /// ~2 h of an 8 h night, the window Lo et al. measured the bout-count rise in); weight 0.5 log-odds at
+    /// most — half the REM ramp's 1.0, enough to flip near-boundary epochs, far from enough to fabricate
+    /// wake out of firm sleep evidence (deep emission's low-HR + low-motion + flatness terms can each carry
+    /// more than this against it).
+    static let wakeRampStartFraction: Double = 0.70
+    static let wakeRampWeight: Double = 0.5
 
     /// Transition matrix (rows = from, cols = to). Self-transitions dominate; deep↔rem rare; wake mostly
     /// to/from light. A priori, not fit.
@@ -456,25 +506,30 @@ public enum SleepStagerV2 {
     }
 
     /// Soft sleep-cycle prior added to the log-emission: deep concentrated early (decays, never hard-wiped);
-    /// REM suppressed around sleep onset (REM latency) then rising toward morning.
+    /// REM suppressed around sleep onset (REM latency) then rising toward morning; WAKE propensity rising
+    /// across the final third of the night (`wakeRamp*`, physiology cited on the constant).
     ///
     /// PROVENANCE of the constants: `1.2`, `0.55` and the `1.0` REM slope are hand-picked a priori from sleep
     /// physiology and population base rates, never fit to labels — as is every other coefficient in this file.
-    /// `remLatencyPenalty` / `remLatencyMinutes` carry their own derivations above.
+    /// `remLatencyPenalty` / `remLatencyMinutes` carry their own derivations above, as do `wakeRampStartFraction`
+    /// / `wakeRampWeight`.
     ///
     /// UNITS, and why they differ per term (#930). The deep term and the `1.0 * c` REM ramp take `c`, the
     /// fraction of the session — correctly, because both describe *where in the night* you are, a quantity
-    /// that is inherently proportional. The REM-LATENCY guard takes `minutesSinceOnset` instead, because
-    /// first-REM latency is an absolute physiological interval and not a proportion of how long you slept: on
-    /// sleep-accel (n = 30 subjects with a scorable first REM period) true latency is uncorrelated with
-    /// session duration (Pearson r = −0.058, Spearman −0.076), and re-expressing latency as a fraction makes
-    /// it MORE variable, not less (CV 0.617 as a fraction vs 0.537 in minutes). The `c < 0.12` step this
-    /// replaced therefore scaled a fixed physiological interval by session length: across one WHOOP 5 user's
-    /// own recorded nights it ranged 7.4–84.5 min, an 11× spread, for the same wearer and the same physiology.
+    /// that is inherently proportional. The wake ramp takes `c` for the same reason. The REM-LATENCY guard
+    /// takes `minutesSinceOnset` instead, because first-REM latency is an absolute physiological interval and
+    /// not a proportion of how long you slept: on sleep-accel (n = 30 subjects with a scorable first REM
+    /// period) true latency is uncorrelated with session duration (Pearson r = −0.058, Spearman −0.076), and
+    /// re-expressing latency as a fraction makes it MORE variable, not less (CV 0.617 as a fraction vs 0.537
+    /// in minutes). The `c < 0.12` step this replaced therefore scaled a fixed physiological interval by
+    /// session length: across one WHOOP 5 user's own recorded nights it ranged 7.4–84.5 min, an 11× spread,
+    /// for the same wearer and the same physiology.
     static func cyclePrior(_ c: Double, _ minutesSinceOnset: Double) -> [String: Double] {
-        ["deep": 1.2 * max(0.0, 1.0 - c / 0.55),
-         "rem": 1.0 * c - remLatencyGuard(minutesSinceOnset),
-         "light": 0.0, "awake": 0.0]
+        let wakeRamp = wakeRampWeight * max(0.0, (c - wakeRampStartFraction))
+            / max(1e-9, 1.0 - wakeRampStartFraction)
+        return ["deep": 1.2 * max(0.0, 1.0 - c / 0.55),
+                "rem": 1.0 * c - remLatencyGuard(minutesSinceOnset),
+                "light": 0.0, "awake": wakeRamp]
     }
 
     /// Sustained non-wake run, in 30 s epochs, that establishes sleep onset — 10 epochs = 5 minutes.
@@ -578,7 +633,7 @@ public enum SleepStagerV2 {
             let awakeCardiac0 = 0.8 * zhvv + 0.4 * zhrv
             let awakeCardiac = motionQuiescent(f) ? min(0.0, awakeCardiac0) : awakeCardiac0
             var em: [String: Double] = [
-                "deep": -1.1 * zhvv - 0.5 * zmvv - gate + baseLogPrior["deep"]!,
+                "deep": deepHRZCoefficient * zhrv - 1.1 * zhvv - 0.5 * zmvv - gate + baseLogPrior["deep"]!,
                 "rem": 0.6 * zhvv - 0.6 * zmvv + 0.4 * zhrv + baseLogPrior["rem"]!,
                 "light": baseLogPrior["light"]!,
                 "awake": 1.0 * zmvv + awakeCardiac + baseLogPrior["awake"]!,

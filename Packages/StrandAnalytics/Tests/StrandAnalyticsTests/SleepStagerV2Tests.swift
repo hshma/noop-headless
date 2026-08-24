@@ -163,14 +163,50 @@ final class SleepStagerV2Tests: XCTestCase {
 
     // MARK: - recipe invariants
 
-    /// The cycle prior concentrates deep early in the night and suppresses REM near sleep onset.
+    /// The cycle prior concentrates deep early in the night, suppresses REM near sleep onset, and raises
+    /// WAKE propensity across the final third (the late-night ramp).
     func testCyclePriorShapesDeepAndRem() {
         let early = SleepStagerV2.cyclePrior(0.05, 3.0)
         let late = SleepStagerV2.cyclePrior(0.90, 400.0)
         XCTAssertGreaterThan(early["deep"]!, late["deep"]!, "deep prior is higher early in the night")
         XCTAssertLessThan(early["rem"]!, late["rem"]!, "REM prior is suppressed early, rising toward morning")
         XCTAssertEqual(early["light"]!, 0.0)
+        // Wake ramp is zero before its start fraction...
         XCTAssertEqual(early["awake"]!, 0.0)
+        // ...and rises linearly to the full weight at c=1: 0.5 * (0.90-0.70)/(1-0.70) = 1/3 at c=0.90.
+        XCTAssertEqual(late["awake"]!, 1.0 / 3.0, accuracy: 1e-12,
+                       "late-night wake ramp must be linear in c past its start")
+    }
+
+    /// Shape of the late-night wake ramp: exactly zero at/below the start fraction (including pre-onset
+    /// negative clock values a mis-placed window can produce), full weight at c=1, monotone non-decreasing.
+    func testWakeRampShape() {
+        let start = SleepStagerV2.wakeRampStartFraction
+        let w = SleepStagerV2.wakeRampWeight
+        XCTAssertEqual(SleepStagerV2.cyclePrior(0.0, .infinity)["awake"]!, 0.0, accuracy: 1e-12)
+        XCTAssertEqual(SleepStagerV2.cyclePrior(start, .infinity)["awake"]!, 0.0, accuracy: 1e-12,
+                       "zero AT the start fraction")
+        XCTAssertEqual(SleepStagerV2.cyclePrior(start - 0.3, .infinity)["awake"]!, 0.0, accuracy: 1e-12,
+                       "clamped below the start fraction (no negative-clock penalty)")
+        XCTAssertEqual(SleepStagerV2.cyclePrior(1.0, .infinity)["awake"]!, w, accuracy: 1e-12,
+                       "full weight at the end of the session")
+        var prev = 0.0
+        for i in 0...100 {
+            let c = Double(i) / 100.0
+            let a = SleepStagerV2.cyclePrior(c, .infinity)["awake"]!
+            XCTAssertGreaterThanOrEqual(a, prev - 1e-12, "ramp must never decrease with c")
+            prev = a
+        }
+    }
+
+    /// Directly pin the study-backed emission/prior constants (twin guard to
+    /// `testTunedDeepBoundaryConstantsArePinned`, same rationale: the end-to-end golden only moves where its
+    /// own input sits near a boundary). deepZhr −0.4 mirrors REM's +0.4 zhrv against the documented N3-lowest-
+    /// HR ordering; the wake ramp starts at the final third with half the REM ramp's weight.
+    func testStudyBackedEmissionAndRampConstantsArePinned() {
+        XCTAssertEqual(SleepStagerV2.deepHRZCoefficient, -0.4)
+        XCTAssertEqual(SleepStagerV2.wakeRampStartFraction, 0.70)
+        XCTAssertEqual(SleepStagerV2.wakeRampWeight, 0.5)
     }
 
     // MARK: - #930: the REM-latency guard is measured in MINUTES, not as a fraction of the session
@@ -372,9 +408,12 @@ final class SleepStagerV2Tests: XCTestCase {
             rr.append(RRInterval(ts: ts, rrMs: (60_000 / bpm) + rsaWave(ph, i)))
         }
         let segs = SleepStagerV2.stageSession(start: start, end: start + dur, grav: grav, hr: hr, rr: rr, resp: [])
+        // Regenerated 2026-08-24 when the study-backed late-night wake ramp + deep-HR term landed
+        // (SleepStagerV2.wakeRamp* / deepHRZCoefficient): on this night's final third the ramp moves the
+        // final wake boundary 90 s earlier (16290 -> 16200), which is the term doing its documented job.
         let golden: [(Int, Int, String)] = [
             (0, 5070, "deep"), (5070, 5310, "light"), (5310, 5550, "rem"),
-            (5550, 10740, "light"), (10740, 16290, "rem"), (16290, 21600, "wake")]
+            (5550, 10740, "light"), (10740, 16200, "rem"), (16200, 21600, "wake")]
         XCTAssertEqual(segs.count, golden.count, "segment count")
         for k in 0..<min(segs.count, golden.count) {
             XCTAssertEqual(segs[k].start, start + golden[k].0, "seg \(k) start")

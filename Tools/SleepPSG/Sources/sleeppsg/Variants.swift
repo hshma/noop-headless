@@ -152,8 +152,29 @@ enum Variants {
         Variant(name: "incumbent (shipped)", note: "SleepStagerV2 as it ships today", config: .shipped)
     }
 
+    /// Study-backed candidate #1, measured by REMOVING it from the new incumbent. The shipped recipe adds
+    /// `deepZhr = −0.4` (below-the-night's-own-mean HR promotes deep — the documented N3 < N2 < REM ≈ wake
+    /// ordering of mean heart rate; PMID 24293767 / PMC3299415 / 7895347). This row runs that term at 0,
+    /// i.e. exactly the pre-change deep emission, so PSG answers "does the term earn its keep?" directly.
+    static var deepHRZOff: Variant {
+        var c = RecipeConfig.shipped
+        c.deepZhr = 0.0
+        return Variant(name: "deep-HR term OFF",
+                       note: "deepZhr −0.4 → 0 (no direct HR evidence on deep)", config: c)
+    }
+
+    /// Study-backed candidate #2, measured by REMOVING it. The shipped recipe raises the AWAKE emission
+    /// across the final third of the night (wake propensity rises late — Dijk & Czeisler 1994 PMID 8190360;
+    /// Lo et al. 2002 bout-count ×1.4 in the last two hours). This row zeroes the ramp's weight.
+    static var wakeRampOff: Variant {
+        var c = RecipeConfig.shipped
+        c.wakeRampWeight = 0.0
+        return Variant(name: "late-night wake ramp OFF",
+                       note: "wakeRampWeight 0.5 → 0 (flat wake prior)", config: c)
+    }
+
     static var all: [Variant] {
         [incumbent, pr987, p348Priors, p348Motion, p348Emissions, p348DeepGate,
-         p348Deadzone, p348OtherRows, p348All, preNine30Guard]
+         p348Deadzone, p348OtherRows, p348All, preNine30Guard, deepHRZOff, wakeRampOff]
     }
 }
