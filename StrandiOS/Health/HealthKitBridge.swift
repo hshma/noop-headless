@@ -449,6 +449,30 @@ final class HealthKitBridge: ObservableObject {
         }()
 
         return await withCheckedContinuation { (cont: CheckedContinuation<(Date?, HKQueryAnchor?), Never>) in
+            // HKAnchoredObjectQuery is LONG-RUNNING: after the initial delivery, HealthKit keeps it
+            // registered and re-invokes this handler on every later batch of matching samples. Two
+            // consequences if we just resume and walk away:
+            //   1. CRASH: the next foreign write of this type re-fires the handler and resumes the
+            //      already-consumed continuation ("SWIFT TASK CONTINUATION MISUSE"). Any other writer
+            //      of an observed type (an Apple Watch, a third-party app) triggers it.
+            //   2. LEAK: one never-stopped live query accumulates per observer wake per type.
+            // So: STOP the query on first delivery and guard the single resume. Stopping inside the
+            // results handler is the documented pattern for one-shot anchored reads; the anchor we
+            // return is exactly what the initial batch carried, so semantics are unchanged.
+            final class ResumeOnce {
+                private let lock = NSLock()
+                private var fired = false
+                func run(_ body: () -> Void) {
+                    lock.lock()
+                    if fired { lock.unlock(); return }
+                    fired = true
+                    lock.unlock()
+                    body()
+                }
+            }
+            let once = ResumeOnce()
+            var queryRef: HKAnchoredObjectQuery?
+            let healthStore = store   // local so the nested closures don't need `self.`
             let q = HKAnchoredObjectQuery(
                 type: type, predicate: Self.notNoopAuthored,
                 anchor: priorAnchor, limit: HKObjectQueryNoLimit
@@ -463,8 +487,12 @@ final class HealthKitBridge: ObservableObject {
                 // and re-trigger a full sync.
                 let foreign = (samples ?? []).filter { $0.source != HKSource.default() }
                 let oldest = foreign.map(\.startDate).min()
-                cont.resume(returning: (oldest, newAnchor))
+                once.run {
+                    if let queryRef { healthStore.stop(queryRef) }
+                    cont.resume(returning: (oldest, newAnchor))
+                }
             }
+            queryRef = q
             store.execute(q)
         }
     }
@@ -797,7 +825,13 @@ final class HealthKitBridge: ObservableObject {
             return true
         }
         syncing = true
-        defer { finishHealthPass() }
+        defer {
+            finishHealthPass()
+            // Refresh the permission flag AFTER the pass: a background write-back that followed a
+            // grant/revoke change must not leave a stale warning row. (This call used to sit after the
+            // do/catch's returns — unreachable dead code.)
+            refreshNeedsWritePermission()
+        }
         guard let store = await repo.storeHandle() else { return false }
         do {
             try await writeBack(whoopStore: store)
@@ -807,7 +841,6 @@ final class HealthKitBridge: ObservableObject {
             lastError = String(localized: "Apple Health sync failed: \(error.localizedDescription)")
             return false
         }
-        refreshNeedsWritePermission()
     }
 
     /// Release the single-flight gate and service one coalesced fresh-data signal. Scheduling a new task
