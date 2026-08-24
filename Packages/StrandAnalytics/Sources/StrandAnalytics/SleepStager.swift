@@ -243,16 +243,6 @@ public enum SleepStager {
     public static let stageWakeMoveFrac: Double = 0.15
     public static let stageStillMoveFrac: Double = 0.10
 
-    /// Fraction of sleep-period epochs that must carry a MISSING per-epoch RMSSD (sparse R-R) for the
-    /// session's cardiac signal to count as PPG-DERIVED / sparse-cardiac. On a WHOOP 5/MG the PPG-derived
-    /// HR feeds a noisier per-epoch HR-variance, which inflates `hrVar` on otherwise still, low-HR sleep
-    /// epochs and was tripping the Stage-2 WAKE rule (which keys on the `hrvarHigh` percentile) — so a
-    /// whole night over-reported WAKE. We already trust `!rmssd.isFinite` as a PPG/sparse tell for the
-    /// pro-deep RMSSD handling (#127/#129); at this share across the night it also down-weights the
-    /// HR-variance half of the WAKE rule. ~50% keeps a real worn 4.0 night (dense R-R) on the strict
-    /// path and only relaxes nights whose cardiac signal is genuinely sparse/derived. (#705)
-    public static let cardiacSparseEpochFrac: Double = 0.5
-
     public static let smoothEpochs: Int = 5
     public static let noREMAfterOnsetMin: Double = 15.0
     public static let deepFirstFraction: Double = 1.0 / 3.0
@@ -1603,7 +1593,7 @@ public enum SleepStager {
     /// source derives without neurokit), using a simple local-maxima peak finder.
     ///
     /// Baseline-removal preprocessing (#perf-stager): before peak detection, subtract a centred moving
-    /// average (window ≈ 15 s ≈ 1.5 breath cycles at 12 brpm) from the mean-subtracted signal. This is a
+    /// average (window = 15 s = 3 full breath cycles at 12 brpm) from the mean-subtracted signal. This is a
     /// crude high-pass filter at ≈ 0.067 Hz that removes DC offset, slow postural drift and movement
     /// artefact (< 0.07 Hz) while preserving the respiratory band (0.15–0.40 Hz = 9–24 brpm). Standard
     /// biosignal preprocessing — every respiratory-rate extraction pipeline (e.g. Schäfer & Gast 2009,
@@ -1618,9 +1608,9 @@ public enum SleepStager {
         if x.allSatisfy({ abs($0) < 1e-12 }) { return (nan, nan) }
 
         // Baseline-removal high-pass: subtract centred moving average (window = 15 samples).
-        // Removes slow drift (< 0.07 Hz at dtS = 1 s) while preserving breathing (≥ 0.15 Hz).
-        // Window sized to ~1.5 breath cycles at the slowest in-band rate (12 brpm → 5 s period,
-        // × 3 margin), so the MA tracks drift but not breathing itself.
+        // Removes slow drift (< ~0.05–0.07 Hz at dtS = 1 s) while preserving breathing (≥ 0.15 Hz).
+        // Window sized to 3 full breath cycles at the slowest in-band rate (12 brpm → 5 s period,
+        // so 15 s spans exactly 3 cycles), so the MA tracks drift but not breathing itself.
         let maWin = max(3, Int(15.0 / dtS))
         if x.count > maWin {
             var filtered = [Double](repeating: 0, count: x.count)
@@ -1981,11 +1971,15 @@ public enum SleepStager {
 
         // #705 continuous sparse-cardiac adjustment: rather than a binary switch at 50% sparse-RMSSD
         // that drops hrvarHigh entirely, scale the hrVar high-percentile threshold by the session's
-        // sparse-cardiac fraction. At 0% sparse the threshold is unchanged; at ≥50% sparse it doubles,
-        // progressively suppressing noisy PPG-derived hrVar from promoting still sleep to wake.
+        // sparse-cardiac fraction. At 0% sparse the threshold is unchanged; it doubles at ≥75% sparse
+        // (and reaches 2.5× on a fully-sparse night), progressively suppressing noisy PPG-derived
+        // hrVar from promoting still sleep to wake.
         // This avoids a behavioural cliff at any particular fraction while achieving the same goal:
         // on PPG-derived nights, per-epoch HR-variance is noisy and was tripping the WAKE rule on
-        // genuinely still, low-HR sleep epochs (#705).
+        // genuinely still, low-HR sleep epochs (#705). NOTE: because `hrvarHi` feeds BOTH the wake
+        // rule and the no-resp REM-fallback rule in `classifyOne`, scaling it also tightens that
+        // REM path on sparse nights — a broader effect than the old binary switch, which touched
+        // only the wake promotion.
         //
         // Literature basis: PPG-derived HR variance has higher noise than ECG-derived (Fonseca et al.,
         // IEEE EMBS 2017; SleepPPG-Net2 2024 both note this). Scaling a noise-sensitive threshold by an
@@ -2001,17 +1995,6 @@ public enum SleepStager {
             classifyOne($0, hrLo: hrLo, hrHi: hrHi, rmssdHi: rmssdHi,
                         hrvarHi: hrvarHi, rrvHi: rrvHi, rrvLo: rrvLo)
         }
-    }
-
-    /// Session-level PPG-derived / sparse-cardiac tell: most sleep-period epochs carry NO finite
-    /// per-epoch RMSSD (sparse R-R). On those nights the HR is PPG-derived and its windowed variance
-    /// (`hrVar`) is noisier, so the percentile `hrvarHigh` bar fires on genuinely still, low-HR sleep —
-    /// which the WAKE rule must NOT treat as cardiac activation. Same `!rmssd.isFinite` signal already
-    /// trusted for the pro-deep RMSSD handling (#127/#129), aggregated across the night. (#705)
-    static func isCardiacSparse(_ sleepFeats: [EpochFeatures]) -> Bool {
-        if sleepFeats.isEmpty { return false }
-        let sparse = sleepFeats.reduce(0) { $0 + (($1.rmssd.isFinite) ? 0 : 1) }
-        return Double(sparse) >= cardiacSparseEpochFrac * Double(sleepFeats.count)
     }
 
     /// What this epoch's respiration says about depth — FIVE states, because "we did not measure it" is

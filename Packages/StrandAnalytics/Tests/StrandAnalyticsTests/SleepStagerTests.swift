@@ -514,19 +514,6 @@ final class SleepStagerTests: XCTestCase {
         XCTAssertEqual(dense, "wake", "classifyOne uses the full hrHigh||hrvarHigh wake signal")
     }
 
-    func testCardiacSparseFlagFiresOnMostlyMissingRmssd_705() {
-        // A night where >= half the sleep epochs carry no finite RMSSD is PPG-derived / sparse-cardiac.
-        let withRR = SleepStager.EpochFeatures(index: 0, midTs: 0, count: 0, moveFrac: 0, ckSleep: true,
-            hr: 55, hrVar: 0, rmssd: 40, sdnn: 0, respRate: 14, rrv: .nan, clock: 0.5)
-        let noRR = SleepStager.EpochFeatures(index: 0, midTs: 0, count: 0, moveFrac: 0, ckSleep: true,
-            hr: 55, hrVar: 0, rmssd: .nan, sdnn: 0, respRate: 14, rrv: .nan, clock: 0.5)
-        XCTAssertTrue(SleepStager.isCardiacSparse([noRR, noRR, noRR, withRR]),
-            "3/4 epochs missing R-R is sparse-cardiac")
-        XCTAssertFalse(SleepStager.isCardiacSparse([withRR, withRR, withRR, noRR]),
-            "1/4 epochs missing R-R is a dense (4.0-style) night")
-        XCTAssertFalse(SleepStager.isCardiacSparse([]), "empty session is not sparse")
-    }
-
     // #705 (golden): a still PPG night used to score mostly WAKE because the noisy PPG-derived hrVar
     // tripped the high hrVar bar on still, low-HR sleep epochs and the WAKE rule treated that as cardiac
     // activation. The sparse-cardiac adjustment (#705) now lives in `classifyEpochs` as a CONTINUOUS
@@ -537,22 +524,34 @@ final class SleepStagerTests: XCTestCase {
         // A 40-epoch night: 36 still, low-HR (~52 bpm) sleep epochs with noisy PPG hrVar=200 and
         // NaN RMSSD (sparse R-R); 4 genuine HR-elevated awakenings at ~80 bpm. All rmssd = NaN so
         // the sparse fraction is ~1.0 → hrvarHi threshold doubles via the continuous scaling.
-        func epoch(hr: Double, hrVar: Double) -> SleepStager.EpochFeatures {
+        func epoch(hr: Double, hrVar: Double, rmssd: Double) -> SleepStager.EpochFeatures {
             SleepStager.EpochFeatures(index: 0, midTs: 0, count: 0, moveFrac: 0.16,
-                                      ckSleep: true, hr: hr, hrVar: hrVar, rmssd: .nan, sdnn: 0,
+                                      ckSleep: true, hr: hr, hrVar: hrVar, rmssd: rmssd, sdnn: 0,
                                       respRate: 14, rrv: .nan, clock: 0.5)
         }
-        let night: [SleepStager.EpochFeatures] = (0..<40).map { i in
-            (i % 10 == 9) ? epoch(hr: 80, hrVar: 200)   // genuine elevated-HR awakening
-                          : epoch(hr: 52 + Double((i * 3) % 4), hrVar: 200)   // sleep w/ jitter
-        }
-        let labels = SleepStager.classifyEpochs(night)
+        let labels = SleepStager.classifyEpochs((0..<40).map { i in
+            (i % 10 == 9) ? epoch(hr: 80, hrVar: 200, rmssd: .nan)     // genuine elevated-HR awakening
+                          : epoch(hr: 52 + Double((i * 3) % 4), hrVar: 200, rmssd: .nan)   // sleep w/ jitter
+        })
         let wakeShare = Double(labels.filter { $0 == "wake" }.count) / Double(labels.count)
 
         // The continuous threshold scaling must prevent most still, low-HR sleep epochs from reading
         // wake — only the genuine HR-elevated awakenings (~10%) should remain.
         XCTAssertLessThan(wakeShare, 0.40,
             "a still PPG night must not be classified as mostly wake (was 40%+ before #705)")
+
+        // CONTRAST (restored): the identical night WITH dense cardiac data (finite RMSSD => sparseFrac 0
+        // => scale exactly 1.0 => hrvarHi back at P65 = 200) reproduces the pre-#705 over-call - every
+        // epoch clears the unscaled bar, so nearly the whole night reads wake. If this ever stops
+        // holding, the fixture has drifted off the boundary and the sparse-side assertion above is
+        // no longer proving anything about the adjustment.
+        let denseLabels = SleepStager.classifyEpochs((0..<40).map { i in
+            (i % 10 == 9) ? epoch(hr: 80, hrVar: 200, rmssd: 100)
+                          : epoch(hr: 52 + Double((i * 3) % 4), hrVar: 200, rmssd: 100)
+        })
+        let denseWakeShare = Double(denseLabels.filter { $0 == "wake" }.count) / Double(denseLabels.count)
+        XCTAssertGreaterThan(denseWakeShare, 0.80,
+            "the dense-cardiac twin must reproduce the unscaled over-call, else the sparse assertion is vacuous")
     }
 
     // #127 (follow-up): the "deep is front-loaded" re-imposition zeroed deep entirely on nights whose
