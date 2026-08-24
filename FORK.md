@@ -26,6 +26,11 @@ platforms' or both straps' code:
   be implemented or presented.
 - The verification bar for a fork change is: `xcodebuild … -scheme NOOPiOS … build` succeeds, and
   (where relevant) the change is validated on a real WHOOP 4.0 strap. macOS walls are not blockers.
+- **Build-side-effect trap:** every local `xcodebuild` run rewrites `StrandiOS/Resources/NOOP.entitlements`
+  (drops `healthkit.background-delivery` in favour of an empty `healthkit.access` array — Xcode's
+  signing normalization under `CODE_SIGNING_ALLOWED=NO`) and may resync `Localizable.xcstrings`.
+  Neither is an intended change: `git checkout` both before committing anything, and NEVER ship the
+  entitlements rewrite (the app's HealthKit background observer needs that key).
 
 ---
 
@@ -124,7 +129,14 @@ d4b7cc8a  (upstream/main, main)  Release 10.1.0: add to AltStore source
                        DST bucketing, drain latch, heal race, sync read-half,
                        eviction guard, planBank) + wire-buffer hardening          (§3.28)
     6ab47c5b  Gate the nightly RHR floor behind #686 artifact checks                  (§3.17)
-    768f60cf  Smart wake defers while an offload is active                            <- HEAD of `local`
+    768f60cf  Smart wake defers while an offload is active
+        |
+        | (PSG-measured stager loop, audit round 4, sleep-synced indicator,
+        |  CK calibration docs — §3.29; then the Aug-24 audit-driven corrections
+        |  and the drain-chain relaunch persistence — §3.30)
+        v
+    3215afd0…<relaunch fix>  §3.29/§3.30 arc
+    <10.5.1 bump>  Release 10.5.1 (build 231): sleep-sync latency cluster          <- HEAD of `local`
 ```
 
 Because the fork started as an unrelated history snapshot, the first upstream merge had to be forced

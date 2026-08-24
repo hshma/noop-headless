@@ -17,6 +17,31 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
 
 ---
 
+## 10.5.1 (this fork)
+
+**Sleep-sync latency fixes — for the "my sleep doesn't show up until late in the day" reports.**
+Nothing here loses data; every fix shortens how long a banked night takes to surface.
+
+- **Drain chains survive background relaunches.** iOS kills and relaunches the app mid-sync under
+  memory pressure; each relaunch used to wipe the auto-continue budget and trim baseline, degrading
+  a back-to-back history drain into roughly one pass per 15 minutes — with oldest-first offloading,
+  last night surfaced last, hours late. The drain budget, trim baseline and empty-offload streak now
+  persist per device and restore when fresh (≤30 min), so a relaunch resumes the chain instead of
+  restarting it.
+- **Banked sessions can no longer be orphaned.** Sleep sessions are persisted BEFORE daily scores,
+  so a killed analysis pass can no longer leave a scored day with no visible session; an orphaned
+  day from earlier builds self-heals on the next pass, and the rescore watermark only advances once
+  this pass's writes have actually landed (no more skipped retries).
+- **Faster automatic passes in the background** (21 → 8 days) and silent zero-progress offloads cut
+  in 25 s instead of 60 s, with the exit routed through the honest sync-error / empty-offload paths.
+- **Data frontier ("Data synced up to") refreshed on every backfill edge**, edited days keep their
+  precedence in Health write-back, nightly resting-HR is gated behind artifact checks, and two DST
+  day-boundary bugs in the analysis walk are fixed (a fall-back day's night read window ended an
+  hour early; a fall-back morning briefly keyed today as yesterday).
+- **Stager measured against PSG truth** (31-subject human-scored benchmark): four-class kappa
+  0.363 → 0.365 via a study-backed late-night wake-propensity ramp; a deep-emission low-HR term was
+  implemented, measured worse, and rejected.
+
 ## Unreleased (this fork)
 
 - **Sleep stager measured against PSG truth; one study-backed term kept, one rejected.** The shipped

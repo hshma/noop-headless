@@ -761,6 +761,58 @@ public final class BLEManager: NSObject, ObservableObject {
     /// whether the just-ended session actually advanced the strap's trim (progress) or froze (stop
     /// re-kicking). nil until the first session ends; reset on disconnect.
     private var lastSessionEndTrim: UInt32?
+
+    // MARK: Drain-chain state that survives a background relaunch (#relaunch-drain)
+
+    /// iOS kills and relaunches the app mid-drain every ~20–40 s under background memory pressure /
+    /// state restoration. The auto-continue budget, the trim spin-detector baseline and the empty-
+    /// offload streak were process-local, so EVERY relaunch converted what should be back-to-back
+    /// re-kicks into ~one ≤60 s pass per 15-min floor — with oldest-first offloading that pushes LAST
+    /// night (the newest chunk, drained last) hours into the day. This trio is persisted per device and
+    /// RESTORED only when fresh (`drainStateFreshnessWindowS`), so a genuinely stale session cannot
+    /// resurrect an old budget and defeat the #364/#25 spin-guards.
+    static let drainStateFreshnessWindowS = 30 * 60
+
+    /// One-shot latch: drain state is restored AT MOST ONCE per process. Once consumed (or declined as
+    /// stale), later calls are no-ops — a genuine disconnect's explicit reset below then stays
+    /// authoritative for the rest of this process, exactly like the pre-persistence behaviour.
+    private var drainStateRestored = false
+
+    private func drainKey(_ suffix: String) -> String { "ble.drain.\(deviceId).\(suffix)" }
+
+    /// Snapshot the trio to UserDefaults. Cheap (four small writes); called wherever any of the three
+    /// fields mutates so a mid-pass death loses at most the deltas since the last mutation.
+    private func persistDrainState() {
+        let d = UserDefaults.standard
+        d.set(consecutiveAutoContinues, forKey: drainKey("autoContinues"))
+        if let t = lastSessionEndTrim { d.set(Int(t), forKey: drainKey("lastTrim")) }
+        else { d.removeObject(forKey: drainKey("lastTrim")) }
+        d.set(consecutiveEmptyOffloads, forKey: drainKey("emptyStreak"))
+        d.set(Int(Date().timeIntervalSince1970), forKey: drainKey("savedAt"))
+    }
+
+    /// Consume the persisted trio when THIS PROCESS was relaunched into a still-fresh drain (savedAt
+    /// within the window). One-shot — see `drainStateRestored`.
+    private func restoreDrainStateIfFresh() {
+        guard !drainStateRestored else { return }
+        drainStateRestored = true
+        let d = UserDefaults.standard
+        guard let savedAt = d.object(forKey: drainKey("savedAt")) as? Int,
+              Int(Date().timeIntervalSince1970) - savedAt <= Self.drainStateFreshnessWindowS else {
+            log("Backfill: no fresh drain state to restore (stale or absent) — starting this connection with a clean budget.")
+            return
+        }
+        consecutiveAutoContinues = max(0, (d.object(forKey: drainKey("autoContinues")) as? Int) ?? 0)
+        consecutiveEmptyOffloads = max(0, (d.object(forKey: drainKey("emptyStreak")) as? Int) ?? 0)
+        if let t = d.object(forKey: drainKey("lastTrim")) as? Int {
+            lastSessionEndTrim = UInt32(truncatingIfNeeded: t)
+        }
+        log("Backfill: restored drain state from the previous process "
+            + "(autoContinues=\(consecutiveAutoContinues)/\(BackfillContinuation.defaultMaxAutoContinues) "
+            + "emptyStreak=\(consecutiveEmptyOffloads) trim=\(lastSessionEndTrim.map(String.init) ?? "nil")) "
+            + "— relaunch mid-drain resumes the chain instead of restarting it.")
+    }
+
     /// Runs the connect handshake EXACTLY ONCE per connection. `didWriteValueFor` re-fires on every
     /// `.withResponse` write (the bond write, every SEND_HISTORICAL, every HISTORY_END ack); without
     /// this guard those re-entries re-blasted hello/SET_CLOCK at the strap mid-offload and stopped it
@@ -1967,6 +2019,10 @@ public final class BLEManager: NSObject, ObservableObject {
     /// flag, kick the strap with sendHistoricalData, and arm the idle timeout.
     @discardableResult
     private func beginBackfill() -> Bool {
+        // #relaunch-drain: consume the previous process's drain trio (one-shot, freshness-gated) before
+        // this process's FIRST session runs — so a background relaunch mid-drain continues the chain
+        // with its remaining budget and a valid trim baseline instead of starting over.
+        restoreDrainStateIfFresh()
         // #700: if backfill is about to start and we STILL have no clock correlation, re-send
         // GET_CLOCK. The strap may have silently dropped the first response (observed on a reporter's
         // WHOOP 4.0 — GET_CLOCK sent, no reply, entire session decodes under IDENTITY fallback, all
@@ -2242,6 +2298,7 @@ public final class BLEManager: NSObject, ObservableObject {
         let currentTrim = backfiller?.lastAckedTrim
         let trimAdvanced = currentTrim != nil && currentTrim != lastSessionEndTrim
         lastSessionEndTrim = currentTrim
+        persistDrainState()   // #relaunch-drain: the fresh spin-detector baseline must survive a relaunch
         // #324/#928: a strap whose newest banked record is dated in the FUTURE (RTC relatched ahead) is
         // future-dated regardless of HOW this offload ended — a deep future-dated backlog TIMES OUT as
         // readily as it completes (the reporter's #324 session ended on timeout, not HISTORY_COMPLETE).
@@ -2268,6 +2325,7 @@ public final class BLEManager: NSObject, ObservableObject {
         let persistedSensorRows = (backfiller?.sessionRowsPersisted ?? 0) > 0
         if persistedSensorRows { consecutiveEmptyOffloads = 0 }
         else if consecutiveAutoContinues == 0 { consecutiveEmptyOffloads += 1 }
+        persistDrainState()   // #relaunch-drain: streak changes persist with the session exit
         // Frontier refresh on backfill end lives in AppModel (live.$backfilling false-edge): the union
         // over active+canonical ids lives there, and it must also fire for exits that banked nothing
         // new, which is exactly when this counter stays zero.
@@ -2459,6 +2517,7 @@ public final class BLEManager: NSObject, ObservableObject {
                 // zeroing it here would immediately re-arm the cap and let a runaway strap spin again.
                 if count < BackfillContinuation.defaultMaxAutoContinues {
                     consecutiveAutoContinues = 0
+                    persistDrainState()   // #relaunch-drain
                 }
                 return
             }
@@ -2467,6 +2526,7 @@ public final class BLEManager: NSObject, ObservableObject {
             // log/counter churn if so.
             guard !backfilling else { return }
             consecutiveAutoContinues += 1
+            persistDrainState()   // #relaunch-drain: the consumed budget unit survives a relaunch
             log("Backfill: auto-continuing (#364/#451) — the trim advanced and the strap is still handing over real records (frontier \(frontier.map(String.init) ?? "?"), strap-reported newest \(newest.map(String.init) ?? "?")); re-kicking offload \(consecutiveAutoContinues)/\(BackfillContinuation.defaultMaxAutoContinues) without waiting the 15-min floor.")
             // .autoContinue bypasses the BackfillPolicy floor (the whole point — don't wait 15 min);
             // requestSync still re-checks connected/bonded/not-backfilling before kicking, and the
@@ -4969,6 +5029,8 @@ extension BLEManager: @preconcurrency CBCentralManagerDelegate {
         // fresh budget of back-to-back re-kicks and starts its trim-advance comparison from scratch.
         consecutiveAutoContinues = 0
         lastSessionEndTrim = nil
+        persistDrainState()   // #relaunch-drain: a REAL disconnect's reset is persisted too, so a later
+                              // relaunch can never resurrect this connection's budget as "fresh".
         backfilling = false
         state.backfilling = false
         state.syncChunksThisSession = 0
