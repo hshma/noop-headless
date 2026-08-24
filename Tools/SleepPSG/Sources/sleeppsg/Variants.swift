@@ -176,6 +176,67 @@ enum Variants {
 
     static var all: [Variant] {
         [incumbent, pr987, p348Priors, p348Motion, p348Emissions, p348DeepGate,
-         p348Deadzone, p348OtherRows, p348All, preNine30Guard, deepHRZTerm, wakeRampOff]
+         p348Deadzone, p348OtherRows, p348All, preNine30Guard, deepHRZTerm, wakeRampOff,
+         deepGate020, deepGate022, deepSlope8, priorDeep015, deepSticky080,
+         priorPlusGate, priorPlusSticky]
+    }
+
+    /// Additivity checks for the light-under-report candidates (deep prior × gate / stickiness).
+    static var priorPlusGate: Variant {
+        var c = priorDeep015.config; c.deepGateThresh = 0.20
+        return Variant(name: "prior0.15 + gate0.20", note: "additivity probe", config: c)
+    }
+    static var priorPlusSticky: Variant {
+        var c = priorDeep015.config
+        var row = c.transition["deep"]!
+        row["light"]! += row["deep"]! - 0.80
+        row["deep"]! = 0.80
+        c.transition["deep"] = row
+        return Variant(name: "prior0.15 + sticky0.80", note: "additivity probe", config: c)
+    }
+
+    // MARK: Light-under-report candidates (2026-08-24)
+
+    // The shipped recipe under-calls LIGHT (−4.6 pp pooled) as the mirror of its DEEP over-call
+    // (+5.2 pp): too many N1/N2 epochs win deep. Each row below moves ONE lever that should
+    // reallocate deep → light, so the harness can pick by κ + stage-fraction guard.
+
+    /// Deep-eligibility gate tightened back to its pre-promotion value (0.20): fewer low-HR-flatness
+    /// epochs may even contest deep. The promotion widened TO 0.25 to recover deep recall, so expect
+    /// deep ↓ with some true-deep recall cost — the measurement decides.
+    static var deepGate020: Variant {
+        var c = RecipeConfig.shipped; c.deepGateThresh = 0.20
+        return Variant(name: "deepGate 0.25→0.20", note: "pre-promotion gate value", config: c)
+    }
+
+    /// Half-step between shipped and the pre-promotion gate.
+    static var deepGate022: Variant {
+        var c = RecipeConfig.shipped; c.deepGateThresh = 0.22
+        return Variant(name: "deepGate 0.25→0.22", note: "midpoint tightening", config: c)
+    }
+
+    /// Stronger exclusion SLOPE past the gate threshold (5→8): epochs just outside the flatness bar
+    /// are pushed away from deep harder, without changing WHO is eligible at all.
+    static var deepSlope8: Variant {
+        var c = RecipeConfig.shipped; c.deepGateSlope = 8.0
+        return Variant(name: "deepGateSlope 5→8", note: "sharper exclusion past the gate", config: c)
+    }
+
+    /// Deep base-rate prior aligned to the LOW end of adult population N3 (Ohayon 2004 / Lancet 2019
+    /// norms: ~13 % and falling with age): 0.18 → 0.15. Freed log-mass competes mostly for light.
+    static var priorDeep015: Variant {
+        var c = RecipeConfig.shipped; c.priorDeep = log(0.15)
+        return Variant(name: "priorDeep 0.18→0.15", note: "population-norm low-end N3 prior", config: c)
+    }
+
+    /// Less sticky deep self-transition (0.86 → 0.80, freed mass to light): deep runs end sooner, so
+    /// borderline epochs return to light instead of riding a deep block.
+    static var deepSticky080: Variant {
+        var c = RecipeConfig.shipped
+        var row = c.transition["deep"]!
+        row["light"]! += row["deep"]! - 0.80
+        row["deep"]! = 0.80
+        c.transition["deep"] = row
+        return Variant(name: "deep self-loop 0.86→0.80", note: "mass moved to deep→light", config: c)
     }
 }

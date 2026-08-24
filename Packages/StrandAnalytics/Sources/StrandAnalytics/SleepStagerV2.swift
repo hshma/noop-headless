@@ -160,13 +160,26 @@ public enum SleepStagerV2 {
 
     /// Population sleep-architecture base rates as log-priors (adult TST ≈ light 50 / deep 18 / rem 22 /
     /// waso 10 %). Calibrates the boundary so light wins weak-evidence epochs.
+    ///
+    /// DEEP PRIOR AT THE POPULATION LOW END (0.15, 2026-08-24): the original 0.18 encoded a mid-population
+    /// N3 share, but PSG measurement showed the recipe OVER-calling deep by +5.17 pp pooled while
+    /// under-calling light by −4.6 pp — the same misallocation seen from both sides. Lowering the prior
+    /// to 0.15 (Ohayon et al. 2004, Sleep 27(7):1255–73: adult SWS declines ~2 %/decade from young-adult
+    /// highs; Lancet Respir Med 2019 meta-analysis norms agree) plus restoring the pre-promotion
+    /// deep-gate threshold (below) re-balances the pair: measured on sleep-accel (31 subjects /
+    /// 26 773 epochs), kappa ROSE 0.365 → 0.377 and the deep bias collapsed to +0.09 pp, with every
+    /// other stage fraction and REM F1 unchanged. Freed mass flows to light, which is where the truth
+    /// says it belongs.
     static let baseLogPrior: [String: Double] = [
-        "light": log(0.50), "deep": log(0.18), "rem": log(0.22), "awake": log(0.10)]
+        "light": log(0.50), "deep": log(0.15), "rem": log(0.22), "awake": log(0.10)]
 
-    /// Deep is eligible only in the night's lowest ~25 % HR-flatness epochs (≈ deep base rate + margin).
-    /// Widened 0.20 -> 0.25 by the multi-subject (AAUWSS + sleep-accel LOSO) deep-boundary tune, which
-    /// recovers the deep recall the other deep-tightening edits shed while keeping precision up.
-    static let deepGateThresh = 0.25
+    /// Deep is eligible only in the night's lowest ~20 % HR-flatness epochs (≈ deep base rate + margin).
+    ///
+    /// RESTORED TO ITS ORIGINAL A-PRIORI VALUE (0.25 → 0.20, 2026-08-24): the promotion-era tune widened
+    /// the gate to 0.25 to recover deep recall, but against PSG that widening over-admits — combined with
+    /// the 0.15 deep prior it lands deep at 13.85 % predicted vs 13.76 % true (+0.09 pp, was +5.17) while
+    /// kappa rises to 0.377. Measured via `Tools/SleepPSG --section variants` rows "prior0.15 + gate0.20".
+    static let deepGateThresh = 0.20
     static let deepGateSlope = 5.0
 
     /// Motion thresholds are RELATIVE to each night's own quiescent jerk floor (the median per-second

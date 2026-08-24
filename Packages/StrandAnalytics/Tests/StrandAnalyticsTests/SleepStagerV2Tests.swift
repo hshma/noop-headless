@@ -447,7 +447,10 @@ final class SleepStagerV2Tests: XCTestCase {
     /// row-sum invariant catches a renormalisation typo in the hand-edited matrix. (The inline deep EMISSION
     /// weights aren't named constants, so they stay guarded only at the gross level by the golden.)
     func testTunedDeepBoundaryConstantsArePinned() {
-        XCTAssertEqual(SleepStagerV2.deepGateThresh, 0.25)
+        // 0.20 = the recipe's original a-priori gate; the promotion-era widening to 0.25 was measured
+        // against PSG (2026-08-24) as the main deep-over-call lever and reverted alongside priorDeep
+        // 0.18 -> 0.15: kappa 0.365 -> 0.377, deep bias +5.17 -> +0.09 pp.
+        XCTAssertEqual(SleepStagerV2.deepGateThresh, 0.20)
         XCTAssertEqual(SleepStagerV2.transition["deep"]!,
                        ["deep": 0.86, "rem": 0.007, "light": 0.126, "awake": 0.007])
         for (from, row) in SleepStagerV2.transition {
