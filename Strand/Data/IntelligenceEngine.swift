@@ -276,8 +276,17 @@ final class IntelligenceEngine: ObservableObject {
     /// Today is now capped at `now`, which keeps the only property the old bound was there for — never read
     /// past the present — and is what that original comment already assumed was happening. It stops the
     /// window from asserting that nobody wakes after 6 PM.
-    nonisolated static func sleepReadWindowEnd(dayStart: Int, nowLocalMidnight: Int, now: Int) -> Int {
-        let nextMidnight = dayStart + 86_400
+    nonisolated static func sleepReadWindowEnd(dayStart: Int, nowLocalMidnight: Int, now: Int,
+                                               tz: TimeZone = .current) -> Int {
+        // Next LOCAL CIVIL midnight, not dayStart + 86_400: on a 25-h fall-back day the fixed step ends
+        // this night's read one hour before true midnight, dropping the repeated 01:00–02:00 hour from
+        // the stager's input (and a 23-h spring-forward day overshoots by one). The boundary is derived,
+        // not stepped: take the civil day containing `dayStart + 30 h` — safely inside the NEXT day under
+        // any ±1 h DST shift — and floor it to that day's own local midnight.
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        let nextMidnight = Int(cal.startOfDay(
+            for: Date(timeIntervalSince1970: TimeInterval(dayStart + 30 * 3_600))).timeIntervalSince1970)
         return dayStart < nowLocalMidnight ? nextMidnight : min(nextMidnight, now)
     }
 
@@ -488,7 +497,15 @@ final class IntelligenceEngine: ObservableObject {
         guard let dailies = try? await store.dailyMetrics(deviceId: computedId, from: fromDay, to: toDay),
               dailies.contains(where: { ($0.totalSleepMin ?? 0) > 1 }) else { return false }
         var endDays = Set<String>()
-        for id in [computedId, deviceId, Repository.whoopSource] + Repository.wearableImportSources + [Repository.appleHealthSource] {
+        // Every namespace that can bank a session row the computed dailies may have folded in —
+        // including the Xiaomi import slot and any LIVE ring/Huami device (which banks under its own
+        // registry id, not `deviceId`); missing one produced false-positive orphans → throttled heal churn.
+        let registryDevices = (try? DeviceRegistryStore(dbQueue: store.registryWriter).all()) ?? []
+        let liveSourceIds = registryDevices
+            .filter { $0.sourceKind == .oura || $0.sourceKind == .huami }
+            .map { $0.id }
+        for id in [computedId, deviceId, Repository.whoopSource] + Repository.wearableImportSources
+                    + [Repository.appleHealthSource, XiaomiImporter.deviceId] + liveSourceIds {
             let rows = (try? await store.sleepSessions(deviceId: id, from: now - 6 * 86_400, to: now, limit: 400)) ?? []
             for r in rows { endDays.insert(AnalyticsEngine.dayString(r.endTs, offsetSec: tz)) }
         }
@@ -827,7 +844,14 @@ final class IntelligenceEngine: ObservableObject {
                 // Using today's offset for past days shifted every pre-transition day's bucket ±1 h
                 // (steps/HR leaking across the boundary, late-evening sleeps attributed to the next day).
                 let dayOffset = TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: TimeInterval(dayStart + 12 * 3_600)))
-                let day = AnalyticsEngine.dayString(dayStart, offsetSec: dayOffset)
+                // Label the day by its NOON instant, not its midnight instant (#dst-bucketing follow-up):
+                // on a fall-back MORNING before the 02:00 transition, the anchor midnight still carries the
+                // PRE-transition offset while `dayOffset` (sampled at noon) is post-transition — applying
+                // it to the midnight instant shifted the key back into YESTERDAY, duplicating the walked
+                // key and hiding today until the transition passed. The noon instant sits inside the civil
+                // day under either offset, so its date part is stable everywhere else (byte-identical keys
+                // on ordinary days).
+                let day = AnalyticsEngine.dayString(dayStart + 12 * 3_600, offsetSec: dayOffset)
                 walkedDayKeys.append(day)
                 // Read a generous window around the night that ends on `day`; the stager finds the span.
                 let from = dayStart - 30 * 3_600
@@ -2640,52 +2664,6 @@ final class IntelligenceEngine: ObservableObject {
                                             avgSdnn: avgSdnn ?? baseDaily.avgSdnn,
                                             respRateBpm: respRate ?? baseDaily.respRateBpm)
         return (newDaily, nightlySkinRecomputed ?? nightlySkin)
-    }
-
-    /// What one `recomputeMetricsForEditedNights` pass actually did, so the UI can report it honestly
-    /// instead of a blanket success. `editedDays` counts distinct wake-days holding userEdited sessions
-    /// (0 = nothing to do); `daysRecomputed` counts days whose vitals were actually re-derived AND
-    /// persisted (a day with no usable raw HR/RR/skin under it re-derives nothing and is not counted).
-    struct RecomputeReport: Equatable {
-        var editedDays = 0
-        var daysRecomputed = 0
-    }
-
-    func recomputeMetricsForEditedNights() async -> RecomputeReport {
-        var report = RecomputeReport()
-        guard let store = await repo.storeHandle() else { return report }
-        let computedId = deviceId + "-noop"
-        let editedRows = (try? await store.sleepSessions(deviceId: computedId, from: 0, to: Int(Date().timeIntervalSince1970), limit: 4000))?.filter { $0.userEdited } ?? []
-        guard !editedRows.isEmpty else { return report }
-        var byDay: [String: [CachedSleepSession]] = [:]
-        for row in editedRows {
-            let day = AnalyticsEngine.dayString(row.endTs, offsetSec: TimeZone.current.secondsFromGMT())
-            byDay[day, default: []].append(row)
-        }
-        report.editedDays = byDay.count
-        let deepWindow = UserDefaults.standard.string(forKey: UnitPrefs.hrvWindowKey) == HrvWindow.deep.rawValue
-        for (day, rows) in byDay {
-            let baseDaily: DailyMetric
-            if let existing = (try? await store.dailyMetrics(deviceId: computedId, from: day, to: day))?.first {
-                baseDaily = existing
-            } else {
-                let totalSleep = rows.reduce(0.0) { $0 + Double($1.endTs - $1.effectiveStartTs) / 60.0 }
-                baseDaily = DailyMetric(day: day, totalSleepMin: totalSleep, efficiency: nil, deepMin: nil, remMin: nil, lightMin: nil, disturbances: nil, restingHr: nil, avgHrv: nil, recovery: nil, strain: nil, exerciseCount: nil)
-            }
-            let detected = (try? await store.sleepSessions(deviceId: computedId, from: 0, to: Int(Date().timeIntervalSince1970), limit: 4000))?.filter {
-                AnalyticsEngine.dayString($0.endTs, offsetSec: TimeZone.current.secondsFromGMT()) == day && !$0.userEdited
-            } ?? []
-            let nightlySkin: Double? = (try? await store.metricSeries(deviceId: computedId, key: "skin_temp_mean", from: day, to: day))?.first?.value
-            if let recomputed = await recomputeVitalsForEditedDay(day: day, editedRows: rows, detected: detected, baseDaily: baseDaily, nightlySkin: nightlySkin, store: store, deepHrvWindow: deepWindow) {
-                _ = try? await store.upsertDailyMetrics([recomputed.daily], deviceId: computedId)
-                if let skin = recomputed.nightlySkin {
-                    _ = try? await store.upsertMetricSeries([MetricPoint(day: day, key: "skin_temp_mean", value: skin)], deviceId: computedId)
-                }
-                report.daysRecomputed += 1
-            }
-        }
-        if report.daysRecomputed > 0 { await repo.refresh() }
-        return report
     }
 
     /// Recompute vitals for ONE wake-day (identified by its local-day string, e.g. "2026-08-23").
