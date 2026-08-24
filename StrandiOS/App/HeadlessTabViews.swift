@@ -731,10 +731,15 @@ struct SettingsTab: View {
         }
     }
 
-    private func shareStrapLog() {
+    /// Both exporters hop straight back onto the MainActor after their first await: `diagnosticsBusy`
+    /// / `diagnosticsError` are view state (MainActor-isolated), `live.exportableLogText` reads
+    /// LiveState's MainActor log buffer concurrently appended by BLE, and FileExport presents a
+    /// UIKit share sheet. Without the annotation the unstructured Task resumed off-main after
+    /// `await`ing a @MainActor callee — background-thread mutation + a real data race on the log.
+    @MainActor private func shareStrapLog() {
         guard !diagnosticsBusy else { return }
         diagnosticsBusy = true
-        Task {
+        Task { @MainActor in
             let extra = await DebugDataDiagnostics.dynamicLines(repo: model.repo)
             FileExport.exportText(live.exportableLogText(extraHeaderLines: extra),
                                   suggestedName: FileExport.timestampedName("noop-strap-log", ext: "txt"))
@@ -742,10 +747,10 @@ struct SettingsTab: View {
         }
     }
 
-    private func shareDatabase() {
+    @MainActor private func shareDatabase() {
         guard !diagnosticsBusy else { return }
         diagnosticsBusy = true
-        Task {
+        Task { @MainActor in
             let result = await DataBackup.runExport(checkpoint: { await model.repo.checkpointForBackup() })
             diagnosticsBusy = false
             if case .failure(let message) = result {

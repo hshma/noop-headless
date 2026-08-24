@@ -19,6 +19,25 @@ struct StrandiOSApp: App {
     /// Appearance preference (System/Light/Dark). Default follows the OS; the Settings tab writes it.
     @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
 
+    private static let setupLock = NSLock()
+    private nonisolated(unsafe) static var setupDone = false
+    private static var acquiredModel: AppModel?
+
+    /// Process-level setup MUST run at most ONCE, and the app-layer model must be constructed at most
+    /// once. SwiftUI does not guarantee `App.init` single-fires (scene restoration can re-create the
+    /// App value); a second full init would (a) re-register the BGTask launch handlers — undefined
+    /// behavior / NSInternalInconsistencyException on some iOS versions — and (b) build a throwaway
+    /// second `AppModel`, whose `AppModel.init` clobbers `AppModel.shared`, so BackgroundSync's
+    /// delivered windows would drive a dead engine instead of the installed one.
+    static func acquireModel() -> AppModel {
+        setupLock.lock()
+        defer { setupLock.unlock() }
+        if let m = acquiredModel { return m }
+        let m = AppModel()
+        acquiredModel = m
+        return m
+    }
+
     init() {
         // #1008: pin the pre-change Overnight-only default for existing installs before
         // anything reads it. Idempotent; a no-op on fresh installs and after the first launch.
@@ -32,9 +51,10 @@ struct StrandiOSApp: App {
         #endif
         // Foreground presentation: without a delegate, iOS suppresses a notification's banner while the app
         // is open, so a smart-alarm or wind-down reminder fired with NOOP foregrounded shows nothing.
-        // Register before the first scene so any early-fired notification is presented.
+        // Register before the first scene so any early-fired notification is presented. Idempotent.
         UNUserNotificationCenter.current().delegate = NotificationPresenter.shared
-        let model = AppModel()
+
+        let model = Self.acquireModel()
         _model = StateObject(wrappedValue: model)
         let bridge = HealthKitBridge(
             repo: model.repo,
@@ -48,6 +68,15 @@ struct StrandiOSApp: App {
         // lifetime; the bridge no-ops unless Health was authorized.
         model.healthWriteBack = { [weak bridge] in await bridge?.writeBackAfterNewData() }
         model.healthForceWriteBack = { [weak bridge] in await bridge?.forceWriteBackAfterNewData() ?? true }
+
+        // BGTask registrations: EXACTLY ONCE per process, guarded here rather than trusted to App.init
+        // firing once. Captures the FIRST process model/bridge; a re-created App value reuses them via
+        // acquireModel(), so the closures always reach the live instances.
+        Self.setupLock.lock()
+        let alreadyRegistered = Self.setupDone
+        Self.setupDone = true
+        Self.setupLock.unlock()
+        if alreadyRegistered { return }
         // #1278: the Apple Health gate needs the strap's offload state, which the bridge never holds.
         // Read it through the model so `sync` / `writeBackAfterNewData` can defer while the band is
         // mid-backfill (the scenePhase block kicks the offload and syncs Health in parallel).
@@ -57,9 +86,6 @@ struct StrandiOSApp: App {
         // refresh — so a night synced in the background reaches Apple Health without a reopen. Must be
         // registered before launch finishes for `submit` to succeed; `AppModel.shared` (which the handler
         // uses to drive the BLE offload) is set by the time any window is delivered.
-        // Capture the LOCAL `model`/`bridge` instances, not the @StateObject properties: reading the
-        // property wrapper's object in init() (before the view is installed) would warn and could hand
-        // back a different throwaway HealthKitBridge than the one `_health` was seeded with.
         BackgroundSync.register { [weak model, weak bridge] in
             await HealthSyncRefreshCoordinator.run(
                 sync: { if let bridge { await bridge.sync() } },

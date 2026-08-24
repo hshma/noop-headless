@@ -280,16 +280,17 @@ targets:
           - bluetooth-central
           - location
           - fetch
-        # #510: permit the scheduled debug auto-export's BGAppRefreshTask identifier. Built from
-        # $(PRODUCT_BUNDLE_IDENTIFIER) so it tracks BUNDLE_ID_PREFIX automatically; MUST still match
-        # ScheduledDebugExport.bgTaskIdentifier EXACTLY (which derives it from Bundle.main the same
-        # way) and be registered at launch (StrandiOSApp.init), or iOS refuses to schedule/deliver it.
-        # `.sync` is the second permitted identifier — the headless background catch-up
-        # (BackgroundSync.bgTaskIdentifier, same derivation/launch-registration rule).
-        # `.healthwriteback` is the third — the best-effort fallback that writes already-banked WHOOP
-        # data to HealthKit when iOS grants background time (HealthWritebackBackgroundScheduler).
+        # BGTask identifiers permitted for this target. `.sync` — the headless background catch-up
+        # (BackgroundSync.bgTaskIdentifier, derived from $(PRODUCT_BUNDLE_IDENTIFIER), registered at
+        # launch in StrandiOSApp). `.healthwriteback` — the best-effort fallback that writes
+        # already-banked WHOOP data to HealthKit when iOS grants background time
+        # (HealthWritebackBackgroundScheduler, same derivation/launch-registration rule).
+        # NOTE: the old `.debugexport` identifier (scheduled debug auto-export, #510) was REMOVED
+        # 2026-08-24: nothing on the headless iOS target ever registered or scheduled it (its register()
+        # entry points live behind the excluded Screens/ target), so listing it only invited config
+        # drift. ScheduledDebugExport.swift stays compiled but inert; re-add the identifier AND a launch
+        # registration together if that lane is ever revived.
         BGTaskSchedulerPermittedIdentifiers:
-          - $(PRODUCT_BUNDLE_IDENTIFIER).debugexport
           - $(PRODUCT_BUNDLE_IDENTIFIER).sync
           - $(PRODUCT_BUNDLE_IDENTIFIER).healthwriteback
         NSBluetoothAlwaysUsageDescription: "NOOP connects directly to your WHOOP strap over Bluetooth to read heart rate, R-R intervals, battery, and sensor data locally on your iPhone. Nothing leaves your device."
