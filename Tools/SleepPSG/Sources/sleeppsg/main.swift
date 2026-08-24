@@ -448,9 +448,11 @@ if want("variants") {
     // truth rather than merely restated.
     print("    variant                          kappa     Δκ   REM F1  wakeSens   wake%  bias   deep%  bias    REM%  bias   latMAE")
     for v in Variants.all {
+        let isEdge = v.name == "edge-cardio"
         let rows = v.name.hasPrefix("incumbent")
             ? shipped
-            : subjects.map { score($0, using: stageVariant(v.config)) }
+            : (isEdge ? subjects.map { score($0, using: stageEdge) }
+                      : subjects.map { score($0, using: stageVariant(v.config)) })
         let s = summarise(rows)
         let p = pooledPct(rows) { $0.pred }, t = pooledPct(rows) { $0.truth }
         let latMae = mae(zip(s.latencyPairsPred, s.latencyPairsTruth).map { $0 - $1 })

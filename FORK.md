@@ -688,6 +688,17 @@ Measured: **κ 0.365 → 0.377**, accuracy 61.8 %, deep bias **+5.17 → +0.09 p
 On the reporter's own Aug-24 night: light 174 → 183 min, deep 132 → 124 min. Upstream retuning priors
 or the deep gate must re-run the harness first (§3.29 rule).
 
+### 3.32 External comparator: Openstrap Edge's stager measured and rejected (fork, 2026-08-24)
+A claim that Edge's sleep engine (vendored app `edge-0.9.28/`; engine lives in its git dep
+`OpenStrap/analytics` @ `d9362a6`, MIT) out-staged NOOP's was tested on the harness instrument:
+a verbatim Swift port of `cardio_stager.dart` (`Tools/SleepPSG/Sources/sleeppsg/EdgeStager.swift`,
+cold-start, no R-R — the same feed the shipped recipe gets here) scored against the incumbent row.
+**Result: κ 0.184 vs 0.377, REM F1 0.395 vs 0.577, deep bias −11.74 pp (deep ≈ erased without
+beats), latency MAE 61.6 vs 49.9.** Consistent with Edge's own documented held-out ceiling
+(κ 0.132 on DREAMT *with* beats; cutoffs proportion-calibrated by design, "NOT calibrated to
+maximise kappa"). Claim rejected; the comparator stays as a permanent variant row
+(`edge-cardio`) so any future revival of the claim can be re-checked in one command.
+
 ## 4. Apple Health write-back (outbound) reference
 
 Everything below is in `StrandiOS/Health/HealthKitBridge.swift` (line numbers approximate at time of

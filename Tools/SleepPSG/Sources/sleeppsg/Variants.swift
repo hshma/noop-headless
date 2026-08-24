@@ -178,7 +178,15 @@ enum Variants {
         [incumbent, pr987, p348Priors, p348Motion, p348Emissions, p348DeepGate,
          p348Deadzone, p348OtherRows, p348All, preNine30Guard, deepHRZTerm, wakeRampOff,
          deepGate020, deepGate022, deepSlope8, priorDeep015, deepSticky080,
-         priorPlusGate, priorPlusSticky]
+         priorPlusGate, priorPlusSticky, edgeCardio]
+    }
+
+    /// EXTERNAL COMPARATOR — Openstrap Edge's cardio stager (analytics @ d9362a6, MIT),
+    /// ported verbatim in `EdgeStager.swift`. NOT a config variant: the scoring loop
+    /// special-cases this name to a different ENGINE. Cold-start (no personal profile)
+    /// and no R-R feed — the same inputs the shipped recipe gets on this dataset.
+    static var edgeCardio: Variant {
+        Variant(name: "edge-cardio", note: "Openstrap Edge cardioStager (MIT), cold-start", config: .shipped)
     }
 
     /// Additivity checks for the light-under-report candidates (deep prior × gate / stickiness).
