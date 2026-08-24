@@ -528,8 +528,6 @@ public final class BLEManager: NSObject, ObservableObject {
     /// Periodic opportunistic upload while connected. Without it, upload only fires at connect +
     /// backfill-exit, so during a long live session decoded rows pile up locally and the server
     /// (dashboard) lags. Started on bond, cancelled on disconnect.
-    private var uploadTimer: DispatchSourceTimer?
-    static let uploadIntervalSeconds = 30
     /// Periodic re-trigger of the type-47 historical offload. This is the PRIMARY continuous metric
     /// source (mirrors how WHOOP syncs): the strap's 14-day biometric store is re-offloaded every
     /// `backfillIntervalSeconds` while connected+bonded, rather than once per connect. Started on
@@ -740,8 +738,6 @@ public final class BLEManager: NSObject, ObservableObject {
     /// Last-offload-attempt time (unix seconds), persisted so the rate limiter survives relaunch
     /// (matches WHOOP's DATA_SYNC_WORKER_LAST_WORK_TIME watermark).
     static let backfillLastAtKey = "backfillLastAt"
-    /// Prevents a second backfill from starting on a same-process reconnect to the same strap.
-    private var backfillStarted = false
     /// #364 auto-continue: how many times we've immediately re-kicked a backfill after a 60s idle-cap OR
     /// HISTORY_COMPLETE exit on THIS connection. Bounded by BackfillContinuation.maxAutoContinues so a
     /// pathological strap can't pin the radio. Reset to 0 once shouldAutoContinue proves we're caught up
@@ -1242,6 +1238,7 @@ public final class BLEManager: NSObject, ObservableObject {
         let enableRawCapture = UserDefaults.standard.bool(forKey: "enableRawCapture")
         collector = Collector(store: store, deviceId: deviceId,
                               enableRawCapture: enableRawCapture)
+        collector?.onLog = { [weak self] line in self?.log(line) }
         // The store can finish bootstrapping AFTER connect(model:) already ran (both wait on
         // poweredOn), so apply the family/clock configuration here too — whichever runs last wins.
         configureCollectorFamily()
@@ -1362,6 +1359,15 @@ public final class BLEManager: NSObject, ObservableObject {
     /// path schedules nothing afterwards, so the hammer loop cannot restart. A genuine bond still fully
     /// resets via the didWriteValueFor path, so a strap freed since the give-up self-heals.
     func connectFromSystem(model: WhoopModel = .persisted) {
+        // Honor an explicit user teardown: `disconnect()` set intentionalDisconnect so the strap stays
+        // free (official app, pairing mode) until the user reconnects in NOOP. The poweredOn path in
+        // centralManagerDidUpdateState routes here on every Bluetooth toggle/restart — without this
+        // guard it wiped the flag and re-grabbed the strap against explicit intent. Every other
+        // consumer of the flag (scheduleReconnect, salvage probe) already honors it.
+        if intentionalDisconnect {
+            log("System connect skipped — the last teardown was user-intentional; reconnect from the app instead.")
+            return
+        }
         connectCore(model: model)
     }
 
@@ -2586,7 +2592,7 @@ public final class BLEManager: NSObject, ObservableObject {
 
     /// Pure decision: should the periodic timer kick off another historical offload? Only when
     /// connected + bonded and NOT already mid-backfill. Extracted so the gate is unit-testable
-    /// without a CoreBluetooth seam. Note this intentionally does NOT consult `backfillStarted`
+    /// without a CoreBluetooth seam. Note this intentionally does not consult any once-per-connect latch
     /// (that flag guards the once-per-connect INITIAL kick); the periodic re-trigger is separate.
     static func shouldRunPeriodicBackfill(connected: Bool, bonded: Bool, backfilling: Bool) -> Bool {
         connected && bonded && !backfilling
@@ -3384,8 +3390,14 @@ public final class BLEManager: NSObject, ObservableObject {
     public func clearExtendedBatteryProbe() { state.extendedBatteryProbe = nil }
 
     /// #592: format a GET_EXTENDED_BATTERY_INFO COMMAND_RESPONSE and publish it, diffing against the
-    /// persisted previous payload. Called from the inbound frame handler for both families.
+    /// persisted previous payload. Called from the inbound frame handler for both families. Guarded by
+    /// the waiting sentinel so an unrequested/stale 98-carrying frame (e.g. a misrouted event) can't
+    /// publish garbage into the Devices dialog.
     private func handleExtendedBatteryProbeResponse(_ frame: [UInt8], isWhoop5: Bool) {
+        guard state.extendedBatteryProbe == BLEManager.extendedBatteryProbeWaiting else {
+            log("Extended-battery probe (#592): reply ignored — no probe in flight")
+            return
+        }
         let prev = UserDefaults.standard.string(forKey: BLEManager.extendedBatteryPrevPayloadKey)
         let (text, payHex) = ExtendedBatteryProbe.format(
             frame: frame, cmdOff: isWhoop5 ? 10 : 6, isWhoop5: isWhoop5, prevPayloadHex: prev)
@@ -4424,6 +4436,12 @@ public final class BLEManager: NSObject, ObservableObject {
         // queued and re-sent on the next connect.
         if commandChannelReady {   // #613: reflect whether send() actually reached the strap, not just a non-nil uuid
             log("Alarm: armed for \(localFmt.string(from: date)) — your local wake time (sent as UTC epoch \(epochSec))")
+            // A successful arm supersedes any latched dropped-disarm: without this, one OFF-while-
+            // disconnected cycle left `disarmPending` true forever, re-running the full SET_CLOCK/
+            // SET_ALARM/GET_ALARM burst on every future reconnect even when nothing had changed.
+            if disarmPending {
+                disarmPending = false
+            }
         } else {
             log("Alarm: queued for \(localFmt.string(from: date)) — strap not connected; will send on next connect")
         }
@@ -5024,7 +5042,6 @@ extension BLEManager: @preconcurrency CBCentralManagerDelegate {
         realtimeArmedAt = nil   // cleared after the marginal-radio detector above read it (#80)
         // Reset backfill state so the next connect starts a fresh offload (incl. the syncing pill —
         // a dropped link mid-offload must not leave "Syncing strap history…" stuck on, #77).
-        backfillStarted = false
         // #364: the auto-continue streak + spin-detector are per-connection — a fresh connection earns a
         // fresh budget of back-to-back re-kicks and starts its trim-advance comparison from scratch.
         consecutiveAutoContinues = 0
@@ -5064,8 +5081,6 @@ extension BLEManager: @preconcurrency CBCentralManagerDelegate {
         // above (`while !backfillFrameQueue.isEmpty` + the `!backfilling` break), setting the latch
         // false itself — so the next session's frames always drain through ONE task, in arrival order.
         // backfillDraining = false
-        uploadTimer?.cancel()
-        uploadTimer = nil
         backfillTimer?.cancel()
         backfillTimer = nil
         keepAliveTimer?.cancel()
@@ -5541,7 +5556,6 @@ extension BLEManager: @preconcurrency CBPeripheralDelegate {
         guard !connectHandshakeDone else { return }
         connectHandshakeDone = true
         noteRebootReconnectIfNeeded()
-        backfillStarted = true
 
         // WHOOP-faithful connect lifecycle: hello → set RTC,
         // then offload. Hello is NOT strictly required to serve — verified on this strap via the Mac
@@ -5823,18 +5837,25 @@ extension BLEManager: @preconcurrency CBPeripheralDelegate {
                 // the router + collector re-checks the invariant).
                 let parsed = parseFrame(frame, family: .whoop4)
                 router.handle(parsed: parsed, frame: frame)       // live/UI path
+                // COMMAND_RESPONSE dispatch gate. EVENT frames put their event id at the SAME offset 6
+                // where commands sit — e.g. EVENT 34 (BLE_REALTIME_HR_OFF, pushed by stopRealtime() at the
+                // handshake and by the #927 overnight-window close) collides with GET_DATA_RANGE(34) — so a
+                // bare `frame[6] == cmd` match misreads events as probe/range replies. Every clause below is
+                // therefore gated on the COMMAND_RESPONSE type byte (@4 == 0x24, same gate the 121/128
+                // clause carries) AND on the frame's CRC verdict. (#audit-ble1)
+                let isCommandResponse = frame.count > 6 && frame[4] == 0x24 && parsed.crcOK != false
                 // #592: the read-only extended-battery probe's COMMAND_RESPONSE — format + publish it for the
                 // Devices dialog (raw hex + payload triage + capture diff). Sibling of the #451 dump below.
-                if frame.count > 6, frame[6] == WhoopCommand.getExtendedBatteryInfo.rawValue {
+                if isCommandResponse, frame[6] == WhoopCommand.getExtendedBatteryInfo.rawValue {
                     handleExtendedBatteryProbeResponse(frame, isWhoop5: false)
                 }
                 // #690: the read-only body-location probe's COMMAND_RESPONSE (in-flight-guarded inside).
-                if frame.count > 6, frame[6] == WhoopCommand.getBodyLocationAndStatus.rawValue {
+                if isCommandResponse, frame[6] == WhoopCommand.getBodyLocationAndStatus.rawValue {
                     handleBodyLocationProbeResponse(frame, isWhoop5: false)
                 }
                 // #761: a reply to the read-only feature-flag enumeration (117/118) — in-flight-guarded
                 // inside, so this is a byte compare on every other frame.
-                if frame.count > 6, frame[6] == WhoopCommand.startFeatureFlagKeyExchange.rawValue
+                if isCommandResponse, frame[6] == WhoopCommand.startFeatureFlagKeyExchange.rawValue
                     || frame[6] == WhoopCommand.sendNextFeatureFlag.rawValue {
                     handleFeatureFlagProbeResponse(frame, isWhoop5: false)
                 }
@@ -5849,7 +5870,7 @@ extension BLEManager: @preconcurrency CBPeripheralDelegate {
                 // #695: WHOOP4 data-range reply — cmd byte @6. The 5/MG reply (puffin envelope, cmd @10) is
                 // handled in the 5/MG case below; both call handleDataRangeResponse so 5/MG now gets the same
                 // newest/oldest window (strapNewestTs / #547 backfill gate) + diagnostics it previously missed.
-                if frame.count > 6, frame[6] == WhoopCommand.getDataRange.rawValue {
+                if isCommandResponse, frame[6] == WhoopCommand.getDataRange.rawValue {
                     handleDataRangeResponse(frame, cmdOff: 6, feedsSync: true)
                 }
                 // Clock correlation runs in both live and backfill modes. Once established it
