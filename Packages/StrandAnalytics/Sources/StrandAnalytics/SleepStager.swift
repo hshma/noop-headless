@@ -270,15 +270,31 @@ public enum SleepStager {
 
     /// te Lindert 30 s Cole–Kripke weights [A₋₄..A₊₂]. SI = 0.001·Σ wᵢ·Aᵢ; sleep iff SI<1.
     ///
-    /// CALIBRATION MISMATCH (known limitation, documented for future contributors): these are the
-    /// ORIGINAL Cole–Kripke (1992) weights, calibrated for piezoelectric actigraphy activity counts
-    /// from a waist-worn unit — NOT for L2 gravity-delta magnitudes from a wrist-worn MEMS
-    /// accelerometer. The `rescaleCounts` divisor (`100`) and clip (`300`) are heuristic calibrations
-    /// bridging the two scales but were not validated against the original paper's calibration set.
-    /// te Lindert et al. (2019, J Sleep Res) recalibrated CK coefficients for modern MEMS accelerometers
-    /// at 30 s epochs and found non-trivial deviations from the 1992 originals; their recalibrated
-    /// weights would likely improve onset/wake detection accuracy here. Changing them requires a
-    /// WHOOP-specific validation pass against PSG or the strap's own band sleep_state.
+    /// CALIBRATION CHAIN (documented for future contributors — read before touching these values):
+    ///
+    /// Original Cole–Kripke (Cole et al., Sleep 1992) for 1-min actigraphy epochs:
+    ///   S = 0.0033 × Σ(wᵢ × cᵢ), where cᵢ = min(countᵢ/100, 300),
+    ///   wᵢ = [1.06, 0.54, 0.58, 0.76, 2.30, 0.74, 0.67], sleep iff S < 1.
+    /// Counts come from a piezoelectric AMA-32 Motionlogger worn on the wrist.
+    ///
+    /// THIS IMPLEMENTATION for 30-s MEMS accelerometer epochs:
+    ///   SI = 0.001 × Σ(Wᵢ × rᵢ), where rᵢ = min(Δgravity_sumᵢ/100, 300),
+    ///   Wᵢ = original_wᵢ × 100 = [106, 54, 58, 76, 230, 74, 67], sleep iff SI < 1.
+    ///
+    /// The 100× weight amplification compensates for `rescaleCounts`' ÷100, so the WEIGHTED SUM
+    /// sees the same numeric range as the original. BUT the outer multiplier differs: 0.001 here
+    /// vs 0.0033 in the original — making the effective sensitivity ≈ 0.1/0.0033 ≈ 30× the
+    /// original for IDENTICAL inputs. This works because MEMS gravity-delta sums during sleep
+    /// are ~30× smaller than piezoelectric activity counts (sensor noise floor ~0.001 g per
+    /// sample × 30 samples ≈ 0.03 total vs typical actigraphy sleep counts of ~1). The net
+    /// effect — 30× higher threshold sensitivity × 30× smaller input — accidentally lands in
+    /// the right ballpark, but it was EMPIRICALLY TUNED, not derived from the original paper.
+    ///
+    /// PROPER RECALIBRATION requires WHOOP-specific PSG ground truth to fit new weights (or a
+    /// regression mapping MEMS gravity-delta sums → ActiGraph-equivalent counts, per Virkkala
+    /// et al. 2008 who used A = 66·G − 3.3 for 30 s wrist-worn MEMS epochs). Neither dataset
+    /// exists in this repo. te Lindert & Van Someren (2013, Sleep 36(5):781–9) validated
+    /// MEMS-based sleep estimation but did not publish replacement CK weights.
     public static let ckWeights: [Double] = [106.0, 54.0, 58.0, 76.0, 230.0, 74.0, 67.0]
     public static let ckScale: Double = 0.001
     public static let ckBack: Int = 4
