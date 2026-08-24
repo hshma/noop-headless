@@ -435,7 +435,14 @@ final class Backfiller {
     }
 
     private func finishChunk(unix: UInt32, trim: UInt32, endFrame: [UInt8]) async {
-        guard let endData = Backfiller.endData(from: endFrame, family: family) else { return }
+        guard let endData = Backfiller.endData(from: endFrame, family: family) else {
+            // The only silent stall path in finishChunk (#audit-ble5): a truncated-but-CRC-valid
+            // HISTORY_END can't yield end_data, so the chunk is held for the next END — correct
+            // behaviour, but previously with no log at all, leaving an unexplainable gap in a
+            // strap log. Say so.
+            log?("Backfill: HISTORY_END too short for end_data (\(endFrame.count)B, family=\(family.rawValue)) — holding chunk for the next END")
+            return
+        }
 
         // #773: corrupt future-RTC detection. A HISTORY_END carries the strap's own clock; a genuine offload
         // is always PAST-dated (it's banked history), so an end dated days into the future can only be a

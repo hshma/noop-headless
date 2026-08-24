@@ -78,6 +78,8 @@ final class Collector {
     private var stdRR: [RRInterval] = []
     private var batchStartedAt: TimeInterval
     var bufferedCount: Int { buffer.count }
+    /// Optional sink for persist-failure diagnostics; BLEManager wires it to the strap log.
+    var onLog: ((String) -> Void)?
 
     init(store: StoreWriting, deviceId: String,
          policy: CollectorPolicy = .default,
@@ -186,6 +188,7 @@ final class Collector {
         } catch {
             // Re-buffer at the front so these frames (and their parses) are retried on the next cadence.
             buffer.insert(contentsOf: batch, at: 0)
+            logPersistFailure(kind: "live", rows: streams.hr.count + streams.rr.count, error: error)
             return
         }
         // Reset only after a successful insert so the interval trigger keeps firing if
@@ -227,6 +230,20 @@ final class Collector {
         } catch {
             stdHR.insert(contentsOf: hr, at: 0)
             stdRR.insert(contentsOf: rr, at: 0)
+            logPersistFailure(kind: "stdHR", rows: hr.count + rr.count, error: error)
+        }
+    }
+
+    /// Throttled persist-failure logging (#audit-ble4). The live path used to swallow insert errors in
+    /// total silence while hot-retrying at frame cadence — an unhealthy store produced a session that
+    /// LOOKED healthy in the strap log while banking nothing. Log the first failure and then every
+    /// 25th, so a persistent failure is visible without flooding the ring buffer. Emitted through the
+    /// optional `onLog` seam (wired to the strap log by BLEManager); nil → counted only.
+    private var persistFailureCount = 0
+    private func logPersistFailure(kind: String, rows: Int, error: Error) {
+        persistFailureCount += 1
+        if persistFailureCount == 1 || persistFailureCount % 25 == 0 {
+            onLog?("Persist: \(kind) insert FAILED (\(persistFailureCount)x) rows=\(rows) — re-buffered for retry; error=\(String(describing: error))")
         }
     }
 
