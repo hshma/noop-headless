@@ -5228,8 +5228,17 @@ extension BLEManager: @preconcurrency CBCentralManagerDelegate {
             // `didUpdateNotificationStateFor` fires → `cmdNotifyConfirmedActive` → `connectSettled` → the
             // alarm re-arm. Cleared when `connectSettled` bumps.
             restoreNeedsResubscribe = true
-            log("Restored CONNECTED peripheral \(p.identifier) — re-discovering services")
-            discoverPrimaryServices(on: p)
+            if central.state == .poweredOn {
+                log("Restored CONNECTED peripheral \(p.identifier) — re-discovering services")
+                discoverPrimaryServices(on: p)
+            } else {
+                // willRestoreState arrives BEFORE centralManagerDidUpdateState on a relaunch; issuing
+                // discoverServices here hit CoreBluetooth's "can only accept this command while in the
+                // powered on state" API-misuse path on every background relaunch. Defer to the
+                // poweredOn handler above, which already re-runs discovery for a restored-CONNECTED
+                // peripheral (mirrors the disconnected branch's deferral).
+                log("Restored CONNECTED peripheral \(p.identifier) — discovery deferred to poweredOn (state=\(central.state.rawValue))")
+            }
         } else {
             state.connected = false
             log("Restored DISCONNECTED peripheral \(p.identifier) — reconnect on poweredOn")
