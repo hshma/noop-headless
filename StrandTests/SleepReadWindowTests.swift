@@ -18,7 +18,11 @@ final class SleepReadWindowTests: XCTestCase {
     /// Passed EXPLICITLY now that the bound is DST-aware: a fixed offset keeps every expectation here
     /// machine-independent, and `tz` defaults to `.current` for production callers.
     private let tz = TimeZone(secondsFromGMT: 10_800)
-    private let today = 1_786_690_800          // Fri 14 Aug 00:00 +03
+    // Fri 14 Aug 2026 00:00 +03 == 2026-08-13T21:00Z. The previous constant (1_786_690_800) was
+    // 10:00 +03 that day, so `dayStart` was not the local midnight the function contract assumes:
+    // nextMidnight floored to 14 h after "today" and every today-window assertion failed. Pure
+    // fixture repair; the function under test is unchanged.
+    private let today = 1_786_654_800          // Fri 14 Aug 00:00 +03
     private var tomorrow: Int { today + 86_400 }
 
     private func end(dayStart: Int, nowLocalMidnight: Int, now: Int) -> Int {
@@ -112,26 +116,30 @@ final class SleepReadWindowDSTTests: XCTestCase {
 
     /// Fall-back 2026-11-01 is a 25-h day in New York: the read window must reach the REAL next local
     /// midnight (Nov 2 00:00 EST), one hour LATER than the naive `dayStart + 86_400`, so the repeated
-    /// 01:00-02:00 hour stays inside that night's stager input.
+    /// 01:00-02:00 hour stays inside that night's stager input. Exercised through the PAST-DAY branch
+    /// (`dayStart < nowLocalMidnight`) — the shape where the bound under test is returned verbatim;
+    /// on the today branch `min(nextMidnight, now)` collapses to `now` whenever `now` sits before
+    /// midnight, which for these fixtures it always does (a 25-h day ends 25 h after its start).
     func testFallBackDayReadsToTrueNextMidnight() {
         let dayStart = midnight(2026, 11, 1)
         XCTAssertEqual(dayStart + 86_400, midnight(2026, 11, 2) - 3_600,
                        "fixture sanity: naive step lands an hour short")
         let end = IntelligenceEngine.sleepReadWindowEnd(dayStart: dayStart,
-                                                        nowLocalMidnight: dayStart,
-                                                        now: dayStart + 86_400, tz: ny)
+                                                        nowLocalMidnight: midnight(2026, 11, 3),
+                                                        now: midnight(2026, 11, 3), tz: ny)
         XCTAssertEqual(end, midnight(2026, 11, 2),
                        "a 25-h day's read window must end at the true local midnight")
     }
 
     /// Spring-forward 2026-03-08 is a 23-h day: the window must be pulled BACK onto the real midnight.
+    /// Same past-day shape as the fall-back twin above.
     func testSpringForwardDayReadsToTrueNextMidnight() {
         let dayStart = midnight(2026, 3, 8)
         XCTAssertEqual(dayStart + 86_400, midnight(2026, 3, 9) + 3_600,
                        "fixture sanity: naive step overshoots by an hour")
         let end = IntelligenceEngine.sleepReadWindowEnd(dayStart: dayStart,
-                                                        nowLocalMidnight: dayStart,
-                                                        now: dayStart + 80_000, tz: ny)
+                                                        nowLocalMidnight: midnight(2026, 3, 10),
+                                                        now: midnight(2026, 3, 10), tz: ny)
         XCTAssertEqual(end, midnight(2026, 3, 9),
                        "a 23-h day's read window must end at the true local midnight")
     }

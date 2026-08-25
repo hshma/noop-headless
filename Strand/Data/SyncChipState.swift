@@ -27,12 +27,14 @@ enum SyncChipState: Equatable {
         return .hidden
     }
 
-    /// Compact relative age for the status card ("now" / "Nm" / "Nh" / "Nd") — deliberately terse.
-    /// "now" is the only word in here (the rest is digits + a unit letter), so it's the only piece that
-    /// needs a catalog entry to translate; localized here rather than at each of the two call sites.
+    /// Compact relative age for the status card ("<1m" / "Nm" / "Nh" / "Nd") — deliberately terse.
+    /// Sub-minute is the TOKEN "<1m", not the word "now": every consumer wraps this in a trailing
+    /// "ago" ("Synced %@ ago", "Strap history synced %@ ago"), so a bare "now" read as the
+    /// ungrammatical "Synced now ago" (#1472). "<1m" composes cleanly and needs no catalog special-
+    /// case beyond the digits+unit pattern the rest of the line already uses.
     private static func shortAgo(_ ts: TimeInterval) -> String {
         let secs = max(0, Int(Date().timeIntervalSince1970 - ts))
-        if secs < 60 { return String(localized: "now") }
+        if secs < 60 { return String(localized: "<1m") }
         let mins = secs / 60
         if mins < 60 { return "\(mins)m" }
         let hrs = mins / 60
