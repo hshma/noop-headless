@@ -813,8 +813,21 @@ final class IntelligenceEngine: ObservableObject {
         }
         let inDayScanCache = dayScanCache
 
-        let (scanned, skippedDayLines, updatedDayScanCache, skippedDayKeys):
-            ([DayScan], [String], [String: (key: String, scan: DayScan)], Set<String>) = await Task.detached(priority: .utility) {
+        // EARLY-BANK inputs, resolved BEFORE the scan task: the #318/#68 suppression windows (edited +
+        // dismissed spans) so the newest day's sessions can be banked MID-SCAN — see the call site in the
+        // loop. Suppression needs each stored row's effective bounds only; healing may later refresh its
+        // stages but never moves these, so reading them pre-heal is correct here. Cheap indexed reads.
+        var earlyEdited: [CachedSleepSession] = []
+        for id in repo.computedReadIds {
+            let rows = (try? await store.sleepSessions(deviceId: id, from: now - 30 * 86_400, to: now,
+                                                       limit: 200)) ?? []
+            earlyEdited += rows.filter { $0.userEdited }
+        }
+        let earlySkipWindows: [(start: Int, end: Int)] =
+            earlyEdited.map { (start: $0.effectiveStartTs, end: $0.endTs) } + repo.dismissedSleepWindows()
+
+        let (scanned, skippedDayLines, updatedDayScanCache, skippedDayKeys, earlyBankFailed):
+            ([DayScan], [String], [String: (key: String, scan: DayScan)], Set<String>, Bool) = await Task.detached(priority: .utility) {
             var out: [DayScan] = []
             // Days skipped below (too few HR samples) never get a DayScan, so this diagnostic can't ride
             // along on one; carried out alongside `out` and replayed through `diagnosticSink` on the main
@@ -837,6 +850,32 @@ final class IntelligenceEngine: ObservableObject {
             // Days this pass SKIPPED (e.g. <200 HR rows) — the eviction diff must not delete their
             // still-valid persisted scores: "couldn't score now" is not "no longer produced".
             var skippedDayKeys: Set<String> = []
+            // EARLY-BANK failure witness, threaded back so the main actor can gate the watermark on it
+            // exactly like the end-of-pass writes (`sleepBankFailed` is main-actor state; the detached
+            // loop never touches it directly).
+            var earlyBankFailed = false
+            // Bank THE NEWEST DAY mid-pass: its sessions + a provisional daily land the moment its own
+            // scan completes (~the first seconds of the pass), instead of after every older day has also
+            // been scored. A pass killed anywhere later has already banked the morning-fresh night — the
+            // recurring field complaint ("sleep didn't compute today") was precisely a pass dying during
+            // the multi-day scan tail. Suppression uses the pre-scan `earlySkipWindows`; the full path's
+            // end-of-pass writes re-upsert idempotently and refine (recovery / edit-fold) as before.
+            func earlyBankNewestDay(_ result: AnalyticsEngine.DayResult, day: String) async {
+                let kept = result.cachedSleep.filter { s in
+                    !earlySkipWindows.contains { s.startTs < $0.end && $0.start < s.endTs }
+                }
+                if !kept.isEmpty {
+                    do {
+                        _ = try await store.upsertSleepSessions(kept, deviceId: computedId)
+                        skippedDayLines.append("early-bank: \(kept.count) newest-night session(s) (\(day)) "
+                                               + "banked mid-pass, ahead of the full write")
+                    } catch {
+                        earlyBankFailed = true
+                        skippedDayLines.append("early-bank: FAILED to persist (\(error.localizedDescription))")
+                    }
+                }
+                _ = try? await store.upsertDailyMetrics([result.daily], deviceId: computedId)
+            }
             var dayStart = nowLocalMidnight
             for _ in 0..<maxDays {
                 // This day's OWN GMT offset (#dst-bucketing): DST shifts land at 02:00/03:00 local, so a
@@ -852,6 +891,10 @@ final class IntelligenceEngine: ObservableObject {
                 // day under either offset, so its date part is stable everywhere else (byte-identical keys
                 // on ordinary days).
                 let day = AnalyticsEngine.dayString(dayStart + 12 * 3_600, offsetSec: dayOffset)
+                // True for exactly the FIRST walked day (today): the one whose bank cannot wait for the
+                // rest of the pass. Computed before any `continue` path so both the cache-hit and the
+                // fresh-scan route can honor it.
+                let isNewestDay = dayStart == nowLocalMidnight
                 walkedDayKeys.append(day)
                 // Read a generous window around the night that ends on `day`; the stager finds the span.
                 let from = dayStart - 30 * 3_600
@@ -906,6 +949,7 @@ final class IntelligenceEngine: ObservableObject {
                                                                  skinAnchorRaw: skinAnchorByOwner[owner])
                         dayCacheKey = key
                         if let cached = dayScanCacheLocal[day], cached.key == key {
+                            if isNewestDay { await earlyBankNewestDay(cached.scan.result, day: day) }
                             out.append(cached.scan)
                             dayCacheReused += 1
                             continue
@@ -1339,6 +1383,7 @@ final class IntelligenceEngine: ObservableObject {
                 // cache-eligible this pass, i.e. a registered WHOOP owner with no trace active). Reused
                 // days `continue`d above and never reach here, so the cache only ever holds fresh scans.
                 if let key = dayCacheKey { dayScanCacheLocal[day] = (key: key, scan: scan) }
+                if isNewestDay { await earlyBankNewestDay(res, day: day) }
                 out.append(scan)
 
                 // Step back ONE CIVIL-LOCAL-DAY: sample noon of the previous calendar day and floor it
@@ -1354,11 +1399,14 @@ final class IntelligenceEngine: ObservableObject {
             dayScanCacheLocal = dayScanCacheLocal.filter { dayCacheWindow.contains($0.key) }
             skippedDayLines.append("analyzeRecent dayCache reused=\(dayCacheReused)/\(maxDays) "
                                    + "size=\(dayScanCacheLocal.count)")
-            return (out, skippedDayLines, dayScanCacheLocal, skippedDayKeys)
+            return (out, skippedDayLines, dayScanCacheLocal, skippedDayKeys, earlyBankFailed)
         }.value
         // #1005: write the loop's updated reuse cache back to the (main-actor) stored property. The pass ran
         // to completion above (`.value` awaited), so there is no concurrent access.
         dayScanCache = updatedDayScanCache
+        // An early-bank persistence failure gates the watermark exactly like an end-of-pass one: rows must
+        // never be presumed landed when the write threw.
+        if earlyBankFailed { sleepBankFailed = true }
         emitPhase("scan")
 
         // #714: replay each skipped day's diagnostic now that we're back on the main actor (diagnosticSink
@@ -1867,34 +1915,6 @@ final class IntelligenceEngine: ObservableObject {
         // because a re-detected onset drifts as more raw data arrives. (Android twin: dismissedWindows.)
         let dismissedWindows = repo.dismissedSleepWindows()
         let skipWindows = editedWindows + dismissedWindows
-        // ── EARLY-BANK the newest night ────────────────────────────────────────────────────────────────
-        // Field regression class ("sleep didn't compute today", recurring daily on one install since the
-        // 10.5 line): every scoring write landed ONLY at the end of the full multi-day pass, so any pass
-        // that lost its runtime window mid-flight — background suspension after a short BLE connect, an
-        // offload storm of rapid relaunches each restarting the pass, jetsam — banked NOTHING, and it was
-        // always the morning-fresh night (the one the user opens the app to see) that never appeared.
-        // The scan walks NEWEST-FIRST (`scanned[0]` == today) and the newest day is a small fraction of
-        // the pass cost (~2 s of ~15 s measured on this install's own store), so its sessions + a
-        // provisional daily are banked THE MOMENT the scan returns, before any older-day work. The full
-        // path below re-upserts everything idempotently (same keys), and pass 2's end-of-pass write still
-        // refines recovery/edit-folds; this only guarantees the newest night survives a killed pass with
-        // raw data in hand. Provisional means exactly that: `recovery` may be nil here until the next
-        // completed pass — honest, and strictly better than no night at all.
-        if let newestScan = scanned.first {
-            let earlyKept = newestScan.result.cachedSleep.filter { s in
-                !skipWindows.contains { s.startTs < $0.end && $0.start < s.endTs }
-            }
-            if !earlyKept.isEmpty {
-                do {
-                    _ = try await store.upsertSleepSessions(earlyKept, deviceId: computedId)
-                    diagnosticSink?("early-bank: \(earlyKept.count) newest-night session(s) "
-                        + "(\(newestScan.result.daily.day)) banked before the full pass completes", nil)
-                } catch { sleepBankFailed = true }
-            }
-            if !skippedDayKeys.contains(newestScan.result.daily.day) {
-                _ = try? await store.upsertDailyMetrics([newestScan.result.daily], deviceId: computedId)
-            }
-        }
         let cachedSleepKept = cachedSleep.filter { s in
             !skipWindows.contains { s.startTs < $0.end && $0.start < s.endTs }   // time-overlap test
         }
