@@ -1507,30 +1507,41 @@ final class Repository: ObservableObject {
     /// raw over each edited night's LOCKED bounds and rewrite the stage breakdown ONLY, never the user's
     /// bed/wake correction. Idempotent: a night already staged from raw re-derives to the same JSON
     /// (equality-skip, no write); a night edited-too-early heals the moment its raw arrives; a true
-    /// imported night (raw never dense) is left untouched (`restageFromRaw` returns nil). Reads/writes the
-    /// COMPUTED source , the same one `analyzeRecent` reads edited rows from. Returns the (possibly
-    /// refreshed) edited rows so the caller recomputes daily aggregates from the corrected stages.
+    /// imported night (raw never dense) is left untouched (`restageFromRaw` returns nil). Returns the
+    /// (possibly refreshed) edited rows so the caller recomputes daily aggregates from the corrected stages.
+    ///
+    /// Reads the COMPUTED UNION (`computedReadIds`: the active strap's "-noop" sibling AND the canonical
+    /// "my-whoop-noop"), healing each row INTO ITS OWN namespace. The singular active-derived id is not
+    /// enough: after a strap re-add (#814) the active sibling is empty while every historical night ,
+    /// including user-edited ones , sits under the canonical source, so an edit-fold fed from this read
+    /// saw ZERO edits and the dashboard silently kept the pre-edit stage totals while the Sleep tab
+    /// showed the correction (the two-screens-disagree class). Each healed row stays in the source that
+    /// owns it; rows are returned across both ids for the fold.
     func selfHealEditedStages(from windowStart: Int, to windowEnd: Int) async -> [CachedSleepSession] {
         guard let store = await ensureStore() else { return [] }
-        func editedRows() async -> [CachedSleepSession] {
-            ((try? await store.sleepSessions(deviceId: computedDeviceId, from: windowStart,
-                                             to: windowEnd, limit: 100_000)) ?? [])
-                .filter { $0.userEdited }
+        var out: [CachedSleepSession] = []
+        for sourceId in computedReadIds {
+            func editedRows() async -> [CachedSleepSession] {
+                ((try? await store.sleepSessions(deviceId: sourceId, from: windowStart,
+                                                 to: windowEnd, limit: 100_000)) ?? [])
+                    .filter { $0.userEdited }
+            }
+            let edited = await editedRows()
+            guard !edited.isEmpty else { continue }
+            var healed = false
+            for row in edited {
+                // Re-derive over the LOCKED corrected window (effective onset → wake). Skip when the raw
+                // isn't dense yet, or when the result already matches what's stored (steady state , no write).
+                guard let newJSON = await restageFromRaw(start: row.effectiveStartTs, end: row.endTs),
+                      newJSON != row.stagesJSON else { continue }
+                let n = (try? await store.updateSleepStages(deviceId: sourceId,
+                                                            detectedStartTs: row.startTs,
+                                                            stagesJSON: newJSON)) ?? 0
+                if n > 0 { healed = true }
+            }
+            out += healed ? await editedRows() : edited
         }
-        let edited = await editedRows()
-        guard !edited.isEmpty else { return [] }
-        var healed = false
-        for row in edited {
-            // Re-derive over the LOCKED corrected window (effective onset → wake). Skip when the raw
-            // isn't dense yet, or when the result already matches what's stored (steady state , no write).
-            guard let newJSON = await restageFromRaw(start: row.effectiveStartTs, end: row.endTs),
-                  newJSON != row.stagesJSON else { continue }
-            let n = (try? await store.updateSleepStages(deviceId: computedDeviceId,
-                                                        detectedStartTs: row.startTs,
-                                                        stagesJSON: newJSON)) ?? 0
-            if n > 0 { healed = true }
-        }
-        return healed ? await editedRows() : edited
+        return out
     }
 
     // MARK: - Metric explorer reads (generic substrate)

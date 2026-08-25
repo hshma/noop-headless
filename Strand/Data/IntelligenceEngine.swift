@@ -2700,7 +2700,18 @@ final class IntelligenceEngine: ObservableObject {
             store: store, deepHrvWindow: deepWindow
         ) else { return false }
 
-        _ = try? await store.upsertDailyMetrics([recomputed.daily], deviceId: computedId)
+        // Fold the EDITED STAGE TOTALS into the daily row as well, not just the vitals. The nightly pass
+        // does this via sleepEditedDaily, but this button-path previously wrote only RHR/HRV/SDNN/resp/skin
+        // , so a day whose edit-fold had been missed kept its stale deep/rem/light/efficiency forever
+        // (the Sleep tab showed the corrected hypnogram while every dashboard figure disagreed). Feeding
+        // the SAME aggregate here makes the button heal the whole row; on an already-consistent day it is
+        // byte-identical (same segments in, same totals out).
+        let editsByStart = Dictionary(editedRows.map { ($0.startTs, $0) }, uniquingKeysWith: { a, _ in a })
+        let habitual = await repo.habitualMidsleepSec()
+        let foldedDaily = sleepEditedDaily(recomputed.daily, detected: detected,
+                                           editsByStart: editsByStart, habitualMidsleepSec: habitual)
+
+        _ = try? await store.upsertDailyMetrics([foldedDaily], deviceId: computedId)
         if let skin = recomputed.nightlySkin {
             _ = try? await store.upsertMetricSeries([MetricPoint(day: day, key: "skin_temp_mean", value: skin)], deviceId: computedId)
         }
