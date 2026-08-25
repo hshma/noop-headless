@@ -64,7 +64,13 @@ enum DebugDataDiagnostics {
         if pickEvent == "picked" {
             let scoped = d.bool(forKey: "backupPicker.lastScopedOpen")
             let bmOk = d.bool(forKey: "backupPicker.lastBookmarkOk")
-            lines.append("             scoped-access \(scoped ? "ok" : "FAILED"), bookmark \(bmOk ? "ok" : "FAILED")")
+            var detail = "             scoped-access \(scoped ? "ok" : "FAILED"), bookmark \(bmOk ? "ok" : "FAILED")"
+            // The thrown error itself (recorded by BackupSync.saveFolder) — a bare FAILED flag says
+            // THAT it failed, not WHY; this turns the next report into a one-log diagnosis.
+            if !bmOk, let err = d.string(forKey: "backupPicker.lastBookmarkError"), !err.isEmpty {
+                detail += " · \(err)"
+            }
+            lines.append(detail)
         }
         lines.append("Backup mode:  \(FolderBackup.useInternalFolder ? "NOOP's own folder (#52 fallback)" : (FolderBackup.hasFolder ? "external folder" : "none chosen"))")
         #endif

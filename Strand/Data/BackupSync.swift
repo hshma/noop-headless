@@ -236,19 +236,41 @@ enum FolderBackup {
 
     /// Persist a security-scoped bookmark for `url`. Brackets the bookmark creation in a scoped-access
     /// pair on macOS (required to mint a `.withSecurityScope` bookmark for a sandbox-granted folder).
+    ///
+    /// Field finding (one install, 2026-08-25): the picker returned a folder but `bookmarkData` threw,
+    /// leaving `hasFolder` false and auto-backup silently unconfigured ("picked … bookmark FAILED"). So:
+    /// the thrown error is recorded for the debug export (a bare FAILED flag says THAT something failed,
+    /// not WHAT), and on iOS the store falls back to NOOP's own Documents/Backups folder (#52 mechanism)
+    /// so backups actually run instead of staying unconfigured. An explicit later pick overrides again.
     static func saveFolder(_ url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let data = try? url.bookmarkData(options: bookmarkCreationOptions(),
-                                         includingResourceValuesForKeys: nil, relativeTo: nil)
+        let d = UserDefaults.standard
+        let data: Data?
+        do {
+            data = try url.bookmarkData(options: bookmarkCreationOptions(),
+                                        includingResourceValuesForKeys: nil, relativeTo: nil)
+            d.removeObject(forKey: "backupPicker.lastBookmarkError")
+        } catch {
+            data = nil
+            d.set(String(describing: error).prefix(200), forKey: "backupPicker.lastBookmarkError")
+        }
         if let data {
             UserDefaults.standard.set(data, forKey: bookmarkKey)
             useInternalFolder = false   // #52: an explicit external pick overrides the internal fallback
         }
+        #if os(iOS)
+        // A failed external mint must not leave the user with NO backup destination: fall back to the
+        // in-sandbox folder (no bookmark involved) so auto-backup works. The Backup & Sync screen already
+        // labels this state "NOOP's own folder (#52 fallback)", so the switch is visible, not hidden.
+        if data == nil, !useInternalFolder {
+            _ = useNoopFolder()
+            d.set(true, forKey: "backupPicker.fellBackToInternal")
+        }
+        #endif
         // #52 instrumentation: record whether scoped access opened and whether the bookmark actually
         // minted, so a debug export can tell a folder that failed to persist HERE apart from a picker
         // that never returned a URL at all. Cheap UserDefaults writes; see DebugDataDiagnostics.
-        let d = UserDefaults.standard
         d.set(scoped, forKey: "backupPicker.lastScopedOpen")
         d.set(data != nil, forKey: "backupPicker.lastBookmarkOk")
     }
