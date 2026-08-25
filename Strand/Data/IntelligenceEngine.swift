@@ -1867,6 +1867,34 @@ final class IntelligenceEngine: ObservableObject {
         // because a re-detected onset drifts as more raw data arrives. (Android twin: dismissedWindows.)
         let dismissedWindows = repo.dismissedSleepWindows()
         let skipWindows = editedWindows + dismissedWindows
+        // ── EARLY-BANK the newest night ────────────────────────────────────────────────────────────────
+        // Field regression class ("sleep didn't compute today", recurring daily on one install since the
+        // 10.5 line): every scoring write landed ONLY at the end of the full multi-day pass, so any pass
+        // that lost its runtime window mid-flight — background suspension after a short BLE connect, an
+        // offload storm of rapid relaunches each restarting the pass, jetsam — banked NOTHING, and it was
+        // always the morning-fresh night (the one the user opens the app to see) that never appeared.
+        // The scan walks NEWEST-FIRST (`scanned[0]` == today) and the newest day is a small fraction of
+        // the pass cost (~2 s of ~15 s measured on this install's own store), so its sessions + a
+        // provisional daily are banked THE MOMENT the scan returns, before any older-day work. The full
+        // path below re-upserts everything idempotently (same keys), and pass 2's end-of-pass write still
+        // refines recovery/edit-folds; this only guarantees the newest night survives a killed pass with
+        // raw data in hand. Provisional means exactly that: `recovery` may be nil here until the next
+        // completed pass — honest, and strictly better than no night at all.
+        if let newestScan = scanned.first {
+            let earlyKept = newestScan.result.cachedSleep.filter { s in
+                !skipWindows.contains { s.startTs < $0.end && $0.start < s.endTs }
+            }
+            if !earlyKept.isEmpty {
+                do {
+                    _ = try await store.upsertSleepSessions(earlyKept, deviceId: computedId)
+                    diagnosticSink?("early-bank: \(earlyKept.count) newest-night session(s) "
+                        + "(\(newestScan.result.daily.day)) banked before the full pass completes", nil)
+                } catch { sleepBankFailed = true }
+            }
+            if !skippedDayKeys.contains(newestScan.result.daily.day) {
+                _ = try? await store.upsertDailyMetrics([newestScan.result.daily], deviceId: computedId)
+            }
+        }
         let cachedSleepKept = cachedSleep.filter { s in
             !skipWindows.contains { s.startTs < $0.end && $0.start < s.endTs }   // time-overlap test
         }
