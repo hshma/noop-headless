@@ -803,9 +803,12 @@ public final class BLEManager: NSObject, ObservableObject {
         if let t = d.object(forKey: drainKey("lastTrim")) as? Int {
             lastSessionEndTrim = UInt32(truncatingIfNeeded: t)
         }
+        // Print the strap's u32-max trim sentinel AS the sentinel ("no trim yet"), not a bare
+        // 4294967295 that reads like a corrupted cursor in a shared log.
+        let trimText = lastSessionEndTrim.map { $0 == UInt32.max ? "u32max(no-trim)" : String($0) } ?? "nil"
         log("Backfill: restored drain state from the previous process "
             + "(autoContinues=\(consecutiveAutoContinues)/\(BackfillContinuation.defaultMaxAutoContinues) "
-            + "emptyStreak=\(consecutiveEmptyOffloads) trim=\(lastSessionEndTrim.map(String.init) ?? "nil")) "
+            + "emptyStreak=\(consecutiveEmptyOffloads) trim=\(trimText)) "
             + "— relaunch mid-drain resumes the chain instead of restarting it.")
     }
 

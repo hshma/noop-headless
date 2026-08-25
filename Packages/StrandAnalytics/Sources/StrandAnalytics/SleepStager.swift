@@ -2313,6 +2313,14 @@ public enum SleepStager {
     /// no label, no score, no session. Returns nil only when the window has too little gravity to grid
     /// (mirroring `stageSession`'s degenerate fallback, which carries no REM to explain). The caller
     /// logs `.summary`; tests assert the counts. Pure + deterministic. (#688)
+    ///
+    /// SCOPE (read before comparing its numbers to a stored night): the funnel's `final` REM counts only
+    /// epochs that reach THIS per-epoch rule classifier and win REM at the decision point — epochs lost to
+    /// an earlier gate (notStill / noCardiac / resp bars) or binned into another stage are counted as
+    /// blocks, not REM. It is deliberately NOT the whole-night REM total a Viterbi-smoothed stager banks
+    /// (that path assigns REM without these per-epoch gates), so "classify=128 rem, final=133" beside a
+    /// stored 180-min REM figure is EXPECTED, not a mismatch — the funnel explains the gate losses, the
+    /// session row reports the smoothed total.
     public static func remFunnelDiagnostic(start: Int, end: Int, grav: [GravitySample],
                                            hr: [HRSample], rr: [RRInterval],
                                            resp: [RespSample]) -> REMFunnelDiagnostic? {
