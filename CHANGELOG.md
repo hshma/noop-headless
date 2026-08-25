@@ -19,6 +19,21 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
 
 ## Unreleased (this fork)
 
+- **Last night's sleep lands even when the analysis pass is killed.** Field reports of "sleep not
+  computed today" (daily, since 10.5) traced to every scoring write landing only at the END of a
+  multi-day pass: any pass that lost its runtime window mid-flight banked nothing. The newest day
+  is now banked mid-scan — the moment its own scoring completes — with recovery and edit-folds
+  still refined by the full pass afterwards.
+- **Edited nights no longer diverge between the Sleep tab and the dashboard** after a strap re-add:
+  the edit self-heal and daily fold read the computed-source union instead of only the active
+  strap's `-noop` sibling, so hand-corrected stage totals reach the daily row (one install carried
+  a 37-minute deep-sleep disagreement for days).
+- **"Last fired" now reads banked alarm events**, so a strap alarm that fired while the app was
+  suspended shows in the debug export instead of "never observed".
+- **Backup folder failures are visible and non-fatal**: a failed security-scoped bookmark records
+  its error in the export and falls back to NOOP's own Files-visible folder so auto-backup runs.
+- The sync chip's sub-minute age reads "<1m" (was "now", rendering "Synced now ago").
+
 - **Light/deep balance fixed against PSG truth.** The stager over-called deep sleep (+5.2 pp) at
   light's expense (−4.6 pp) — the "light looks under-reported" symptom. The deep prior now sits at
   the adult population low end and the deep gate is restored to its original value; measured on the

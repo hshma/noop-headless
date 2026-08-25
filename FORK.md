@@ -708,6 +708,58 @@ coefficients were tuned to this corpus. Integration remains rejected; the compar
 closed on open-data (no-beats), vendor-self-reported (beats), and independently-measured
 (beats) evidence alike.
 
+### 3.33 Field regression: the freshest night stops computing until a pass survives (fork, 2026-08-25)
+
+One install reported, daily since the 10.5 line: **last night's sleep never appears** (the
+wake-day == today row). Store forensics on the exported `.noopbak` showed raw rows landing every
+day while **zero scoring writes of any kind persisted** past the last pre-update pass (provenance,
+`metricSeries`, sessions and dailies all stop at 2026-08-24) — so sync worked and analysis did not.
+The strap log showed forced rescores firing at every connect and app relaunches spaced ~60–90 s,
+right around a full pass's duration.
+
+Method: the backup is a ZIP of the SQLite store, so the whole pipeline was reproduced locally
+through `WhoopStore` + `AnalyticsEngine` against the export itself — same owner resolution, read
+windows (`sleepReadWindowEnd`), wrist-interval pairing, V2 staging, tz. Detection scored the
+"missing" night exactly (`00:01→09:05`, 544 min, eff 0.925; full 8-day pass ≈14 s on an M-series).
+Analysis was never the bug: the failure class is that **every scoring write landed only at the end**
+of a multi-day pass, so any pass that lost its runtime window mid-flight — background suspension
+after a short BLE connect, a relaunch storm each restarting the pass, jetsam — banked nothing, and
+the casualty was always the morning-fresh night.
+
+Fixes shipped:
+
+- **Mid-scan early-bank of the newest day** (`41278d91`): the scan walks newest-first, so the
+  #318/#68 suppression windows are resolved before the scan task and the first walked day upserts
+  its kept sessions plus a provisional daily immediately after its own scoring — on the fresh-scan
+  route and the cache-hit route alike. A pass killed anywhere later has already banked last night;
+  the end-of-pass writes still refine recovery/edit-folds idempotently over the same keys. An
+  early-bank persistence failure gates the analyze watermark exactly like an end-of-pass one
+  (threaded back through the scan tuple). A kill *during* today's own ~seconds-long scan still banks
+  nothing by construction — the phase-timing lines decide that case from a field export.
+- **Edit-fold namespace gap** (`f4e1d713`): `selfHealEditedStages` read user-edited rows from the
+  singular active-derived `<active>-noop` source; after a strap re-add (#814) that source is empty
+  while edited history sits under canonical `my-whoop-noop`, so the nightly edit-fold saw zero edits
+  (observed: 2026-08-21 carried 170 min deep in the session vs 132.5 in the daily row). The heal now
+  walks the computed UNION, healing rows in their own namespace, and the single-day recompute folds
+  edited stage totals through the same aggregate.
+
+### 3.34 Observability + backup hardening from the same install (fork, 2026-08-25)
+
+- **Alarm-fire observability** (`38b071b8`): the strap fired 12 times (event 57, haptics included)
+  while the debug export said "Last fired: never observed" — the live-only UserDefaults stamp
+  misses fires the app slept through, which backfill then banks as event rows. The diagnostics
+  header now reports the newest banked STRAP/APP_DRIVEN_ALARM_EXECUTED too, tagged `(banked)`;
+  observability only.
+- **Backup folder bookmark** (`6f2a6bf8`): the picker returned a URL but `bookmarkData` threw,
+  leaving auto-backup silently unconfigured ("picked … bookmark FAILED", "none chosen").
+  `saveFolder` records the thrown error for the export and, on iOS, falls back to NOOP's own
+  Documents/Backups folder (#52 mechanism) so backups run.
+- Small honesty fixes: the u32-max drain-trim sentinel prints as `u32max(no-trim)`; the REM-funnel
+  documents that its counts scope to gated epochs, not the smoothed nightly total; the sync chip's
+  sub-minute token is `<1m`, not `now` (which rendered "Synced now ago"); two long-wrong test
+  fixtures repaired (`SleepReadWindowTests` epoch/DST shape, verified green with the function
+  unchanged).
+
 ## 4. Apple Health write-back (outbound) reference
 
 Everything below is in `StrandiOS/Health/HealthKitBridge.swift` (line numbers approximate at time of
