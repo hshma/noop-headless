@@ -102,15 +102,16 @@ enum DebugDataDiagnostics {
 
         // Workout & imported-activity source breakdown (#28/#29 "counted but not shown" class). Runs BEFORE
         // the funnels since those can early-return, so this always lands in the export.
+        let store = await repo.storeHandle()
         lines += await workoutSourceLines(repo: repo)
         lines += await dailyDataLines(repo: repo)
-        lines += alarmLines()
+        lines += await alarmLines(store: store, did: repo.deviceId)
 
         // Funnels for the latest night — best-effort, self-reporting.
         lines.append(String(repeating: "─", count: 40))
         lines.append("Analytics funnels (latest night, best-effort)")
         let nowSec = Int(Date().timeIntervalSince1970)
-        guard let store = await repo.storeHandle() else {
+        guard let store else {
             lines.append("(on-device store not open yet)")
             return lines
         }
@@ -300,8 +301,9 @@ enum DebugDataDiagnostics {
 
     /// Alarm state for the debug export: the configured wake + the last arm's sent-vs-strap-reports (#34), so
     /// a "didn't buzz" report shows at a glance whether the strap accepted the time. Reads persisted defaults
-    /// (written by BLEManager.armStrapAlarm + the FrameRouter readback); sync + guarded.
-    static func alarmLines() -> [String] {
+    /// (written by BLEManager.armStrapAlarm + the FrameRouter readback); guarded. `store`/`did` (both optional)
+    /// add the BANKED event cross-check below.
+    static func alarmLines(store: WhoopStore? = nil, did: String = "") async -> [String] {
         var lines: [String] = []
         lines.append(String(repeating: "─", count: 40))
         lines.append("Alarm")
@@ -370,10 +372,45 @@ enum DebugDataDiagnostics {
             lines.append("Last arm: never")
         }
         // #1: did the strap actually fire? (STRAP_DRIVEN_ALARM_EXECUTED)
-        if let firedAt = d.object(forKey: "alarm.lastFiredAt") as? Double {
-            lines.append("Last fired: \(relTime(Date().timeIntervalSince1970 - firedAt))")
+        //
+        // Two observation channels, and they fail differently. The LIVE channel is the UserDefaults stamp
+        // the FrameRouter writes the moment the event notification arrives — but an iOS app suspended
+        // overnight never sees that notification; the event still reaches the DB later through the backfill
+        // (which banks events but skips the live router). Field proof: one install's strap fired 12 times
+        // (event 57 rows, haptics included) while the export said "never observed". So when the live stamp is
+        // missing — or a banked row is NEWER than it — report the BANKED event's own timestamp instead,
+        // tagged "(banked)" so the source channel stays decidable from the log alone. The banked ts is the
+        // strap-side execution time, not the sync time, so "9h ago" means what it says.
+        let liveFired = d.object(forKey: "alarm.lastFiredAt") as? Double
+        var bankedFired: Int?
+        if let store {
+            var seen = Set<String>()
+            for id in [did, "my-whoop"].filter { !$0.isEmpty && seen.insert($0).inserted } {
+                guard let rows = try? await store.events(deviceId: id,
+                                                        from: Int(Date().timeIntervalSince1970) - 30 * 86400,
+                                                        to: Int(Date().timeIntervalSince1970),
+                                                        limit: 50_000) else { continue }
+                let firedTs = rows.compactMap { e -> Int? in
+                    let isFire = e.kind.hasPrefix("STRAP_DRIVEN_ALARM_EXECUTED")
+                        || e.kind.hasPrefix("APP_DRIVEN_ALARM_EXECUTED")
+                    return isFire ? e.ts : nil
+                }.max()
+                if let firedTs, firedTs > (bankedFired ?? -1) { bankedFired = firedTs }
+            }
+        }
+        if let banked = bankedFired, liveFired == nil || Double(banked) > liveFired! + 60 {
+            lines.append("Last fired: \(relTime(Date().timeIntervalSince1970 - Double(banked))) (banked)")
+            if let live = liveFired {
+                // Both channels saw a fire but disagree by >60 s: show both so neither silently wins.
+                lines.append("             (live stamp: \(relTime(Date().timeIntervalSince1970 - live)) ago)")
+            }
+        } else if let live = liveFired {
+            lines.append("Last fired: \(relTime(Date().timeIntervalSince1970 - live))")
+            if let banked = bankedFired, Double(banked) < live - 60 {
+                lines.append("             (older banked event: \(relTime(Date().timeIntervalSince1970 - Double(banked))) ago)")
+            }
         } else {
-            lines.append("Last fired: never observed")
+            lines.append(store == nil ? "Last fired: never observed" : "Last fired: never observed (no banked event either)")
         }
         return lines
     }
