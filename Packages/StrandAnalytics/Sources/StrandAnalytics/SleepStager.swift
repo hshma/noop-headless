@@ -986,6 +986,8 @@ public enum SleepStager {
                                    wristOff: [(start: Int, end: Int)] = [],
                                    bandSleepState: [(ts: Int, state: Int)] = [],
                                    useSleepStagerV2: Bool = false,
+                                   useSleepStagerV3: Bool = false,
+                                   recentWakeFractions: [Double]? = nil,
                                    sleepHRBaseline: Double? = nil,
                                    traceSink: ((String) -> Void)? = nil) -> [SleepSession] {
         // Sleep & Rest test mode only: when a trace is requested we MUST run the live ladder, not a
@@ -997,6 +999,8 @@ public enum SleepStager {
             return detectSleepUncached(hr: hr, rr: rr, resp: resp, gravity: gravity,
                                        tzOffsetSeconds: tzOffsetSeconds, wristOff: wristOff,
                                        bandSleepState: bandSleepState, useSleepStagerV2: useSleepStagerV2,
+                                       useSleepStagerV3: useSleepStagerV3,
+                                       recentWakeFractions: recentWakeFractions,
                                        sleepHRBaseline: sleepHRBaseline, traceSink: traceSink)
         }
         // v7.0.2 perf (#707): the single heaviest analytics call — it sorts the dense full-day gravity
@@ -1006,7 +1010,10 @@ public enum SleepStager {
         // streams) re-does all of it for an identical `[SleepSession]`. Memoize on a FULL key: every input
         // that steers detection or staging — the four streams, the tz offset (daytime-guard + onset band),
         // the off-wrist intervals (#500 backstop), the persisted band state (#531 H8), and the V2 toggle (an
-        // edit to any re-keys to a fresh compute). Result-only + bounded; the raw arrays are never retained.
+        // edit to any re-keys to a fresh compute). V3 adds two more: the engine flag itself AND a
+        // fingerprint of the empirical-Bayes wake-history feed — without the latter a re-stage with
+        // different history would replay a stale memoized hypnogram. Result-only + bounded; the raw
+        // arrays are never retained.
         // Match Android's raw-axis semantics: mix x/y/z IEEE-754 bits in order, never their lossy sum.
         let key = DetectKey(
             grav: StreamFingerprint.of(gravity, ts: { $0.ts }, quant: {
@@ -1019,11 +1026,17 @@ public enum SleepStager {
             wristOff: StreamFingerprint.of(wristOff, ts: { $0.start }, quant: { $0.end }),
             band: StreamFingerprint.of(bandSleepState, ts: { $0.ts }, quant: { $0.state }),
             v2: useSleepStagerV2,
+            v3: useSleepStagerV3,
+            wakeHistoryFingerprint: recentWakeFractions.map {
+                $0.map { String(Int(($0 * 100).rounded())) }.joined(separator: ",")
+            } ?? "",
             sleepHRBaseline: sleepHRBaseline)
         return detectSleepCache.value(key) {
             detectSleepUncached(hr: hr, rr: rr, resp: resp, gravity: gravity,
                                 tzOffsetSeconds: tzOffsetSeconds, wristOff: wristOff,
                                 bandSleepState: bandSleepState, useSleepStagerV2: useSleepStagerV2,
+                                useSleepStagerV3: useSleepStagerV3,
+                                recentWakeFractions: recentWakeFractions,
                                 sleepHRBaseline: sleepHRBaseline, traceSink: nil)
         }
     }
@@ -1034,6 +1047,11 @@ public enum SleepStager {
         let tz: Int
         let wristOff: StreamFingerprint; let band: StreamFingerprint
         let v2: Bool
+        let v3: Bool
+        /// Quantised empirical-Bayes wake-history feed (×100 joined) — "" when absent. Part of
+        /// the key so a re-stage with different history re-computes instead of replaying a stale
+        /// memoized hypnogram.
+        let wakeHistoryFingerprint: String
         let sleepHRBaseline: Double?
     }
     /// ≈ the number of distinct days in a scoring window; FIFO-evicted, holds only small session arrays.
@@ -1048,6 +1066,8 @@ public enum SleepStager {
                                             wristOff: [(start: Int, end: Int)],
                                             bandSleepState: [(ts: Int, state: Int)],
                                             useSleepStagerV2: Bool,
+                                            useSleepStagerV3: Bool = false,
+                                            recentWakeFractions: [Double]? = nil,
                                             sleepHRBaseline: Double? = nil,
                                             traceSink: ((String) -> Void)? = nil) -> [SleepSession] {
         let grav = gravity.sorted { $0.ts < $1.ts }
@@ -1200,11 +1220,21 @@ public enum SleepStager {
                     detail: "daytime=true restingHR=\(resting ?? -1) baseline=\(baseline.map { Int($0) } ?? -1) nightTail=false"))
                 continue
             }
-            let rawStages = useSleepStagerV2
-                ? SleepStagerV2.stageSession(start: p.start, end: p.end, grav: grav,
-                                             hr: hrS, rr: rrS, resp: respS)
-                : stageSession(start: p.start, end: p.end, grav: grav,
-                               hr: hrS, rr: rrS, resp: respS)
+            // Dispatch precedence v3 → v2 → v1. V3 consumes the wearer's recent staged-WASO
+            // fractions as an empirical-Bayes awake prior (confidence discarded at this seam —
+            // `stageSessionDetailed` returns it for future persistence, §5 out-of-scope today).
+            let rawStages: [StageSegment]
+            if useSleepStagerV3 {
+                rawStages = SleepStagerV3.stageSessionDetailed(start: p.start, end: p.end,
+                                                               grav: grav, hr: hrS, rr: rrS, resp: respS,
+                                                               recentWakeFractions: recentWakeFractions).segments
+            } else if useSleepStagerV2 {
+                rawStages = SleepStagerV2.stageSession(start: p.start, end: p.end, grav: grav,
+                                                       hr: hrS, rr: rrS, resp: respS)
+            } else {
+                rawStages = stageSession(start: p.start, end: p.end, grav: grav,
+                                         hr: hrS, rr: rrS, resp: respS)
+            }
             // Band sleep_state WAKE-veto: recover INTERIOR false-wake epochs the strap's OWN band
             // (`bandSleepState`) scored "asleep". No-op when the band is absent (WHOOP 4.0) or the flag is
             // off; stager-agnostic (corrects whichever hypnogram V1/V2 produced). Efficiency below is then

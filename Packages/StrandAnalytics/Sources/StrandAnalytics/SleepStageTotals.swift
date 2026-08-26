@@ -45,6 +45,15 @@ public enum SleepStageTotals {
         return nil
     }
 
+    /// Staged-WASO fraction of one stored night's `stagesJSON` (wake seconds ÷ total in-bed
+    /// seconds), or nil when it decodes to nothing usable. This is the per-night input to
+    /// `SleepStagerV3.empiricalBayesAwakePrior(recentWakeFractions:)` — the feed that makes the
+    /// engine self-adjusting. Pure; database-free.
+    public static func stagedWakeFraction(stagesJSON: String?) -> Double? {
+        guard let m = minutes(fromStagesJSON: stagesJSON), m.inBed > 0 else { return nil }
+        return m.awake / m.inBed
+    }
+
     /// #259: return `stagesJSON` with its `[{start,end,stage}]` segments trimmed to begin no earlier than
     /// `onsetSec` — segments fully before the onset are dropped, one straddling it is cut to `[onsetSec, end]`.
     /// Only the computed segment-array shape carries the timestamps a trim needs, so the `{stage:min}` /
