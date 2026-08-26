@@ -1488,11 +1488,34 @@ final class Repository: ObservableObject {
         // turning it off falls back to V1 `SleepStager`. Read once here off the actor; the switch is purely
         // which engine runs over the already-detected window — detection is identical either way.
         // (V7 Pillar 3b)
+        // turning it off falls back to V1 `SleepStager`. Read once here off the actor; the switch is purely
+        // which engine runs over the already-detected window — detection is identical either way.
+        // (V7 Pillar 3b) V3 wins over V2 when both are enabled; its empirical-Bayes feed is the
+        // wearer's most recent ≤14 computed nights' staged-WASO fractions (newest-last), nil under
+        // ebMinNights so the fixed prior applies — same rule as the nightly scan path.
         let useV2 = PuffinExperiment.experimentalSleepV2Enabled
+        let useV3 = PuffinExperiment.experimentalSleepV3Enabled
+        var recentFractions: [Double]? = nil
+        if useV3 {
+            let rows = ((try? await store.sleepSessions(deviceId: computedDeviceId,
+                                                        from: Int(Date().timeIntervalSince1970) - 30 * 86_400,
+                                                        to: Int(Date().timeIntervalSince1970),
+                                                        limit: 200)) ?? [])
+                .sorted { $0.endTs > $1.endTs }
+                .prefix(14)
+            let fr = rows.compactMap { SleepStageTotals.stagedWakeFraction(stagesJSON: $0.stagesJSON) }.reversed()
+            if fr.count >= SleepStagerV3.ebMinNights { recentFractions = Array(fr) }
+        }
         let segs = await Task.detached(priority: .utility) {
-            let staged = useV2
-                ? SleepStagerV2.stageSession(start: start, end: end, grav: grav, hr: hr, rr: rr, resp: resp)
-                : SleepStager.stageSession(start: start, end: end, grav: grav, hr: hr, rr: rr, resp: resp)
+            let staged: [StageSegment]
+            if useV3 {
+                staged = SleepStagerV3.stageSessionDetailed(start: start, end: end, grav: grav, hr: hr, rr: rr, resp: resp,
+                                                            recentWakeFractions: recentFractions).segments
+            } else if useV2 {
+                staged = SleepStagerV2.stageSession(start: start, end: end, grav: grav, hr: hr, rr: rr, resp: resp)
+            } else {
+                staged = SleepStager.stageSession(start: start, end: end, grav: grav, hr: hr, rr: rr, resp: resp)
+            }
             // #364 follow-up: motion-aware wake refinement post-pass, same toggle-shaped no-op when off
             // as every other Experimental switch here.
             return WakeMotionRefinement.apply(staged, grav: grav, steps: steps, enabled: useMotionAwareWake)

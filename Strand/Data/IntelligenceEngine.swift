@@ -782,7 +782,30 @@ final class IntelligenceEngine: ObservableObject {
         // day); read them ONCE here too so the config signature can fold them without reaching into the
         // detached loop.
         let useSleepStagerV2Global = PuffinExperiment.experimentalSleepV2Enabled
+        let useSleepStagerV3Global = PuffinExperiment.experimentalSleepV3Enabled
         let useMotionAwareWakeGlobal = PuffinExperiment.motionAwareWakeEnabled
+        // ── Empirical-Bayes wake-history feed (V3) ────────────────────────────────────────────────
+        // The wearer's most recent ≤14 persisted computed nights, each as stagedWakeFraction =
+        // wake ÷ in-bed from its stored stagesJSON, passed NEWEST-LAST into detectSleep. Fewer
+        // than `SleepStagerV3.ebMinNights` usable rows → nil, and the engine keeps its fixed
+        // population prior. This is what makes V3 self-adjusting; there is intentionally no
+        // settings slider. Read once per pass (store read + JSON decode), captured into the
+        // detached scan below, and folded into the day-cache config signature so a changed
+        // history re-keys every cached night.
+        var recentWakeFractionsGlobal: [Double]? = nil
+        if useSleepStagerV3Global {
+            let rows = (try? await store.sleepSessions(deviceId: computedId,
+                                                       from: now - 30 * 86_400, to: now,
+                                                       limit: 200)) ?? []
+            let fractions = rows
+                .sorted { $0.endTs > $1.endTs }
+                .prefix(14)
+                .compactMap { SleepStageTotals.stagedWakeFraction(stagesJSON: $0.stagesJSON) }
+                .reversed()
+            if fractions.count >= SleepStagerV3.ebMinNights { recentWakeFractionsGlobal = Array(fractions) }
+        }
+        let wakeHistoryFingerprintGlobal = recentWakeFractionsGlobal?
+            .map { String(Int(($0 * 100).rounded())) }.joined(separator: ",") ?? ""
         // Cache eligibility for the whole pass: never reuse while a Test-Centre trace is active (a cached
         // scan carries no fresh gate trace). Owner-level eligibility (registered WHOOP) is checked per day.
         let dayCacheEligible = !(sleepTraceActive || hrvTraceActive || stepsTraceActive)
@@ -801,8 +824,9 @@ final class IntelligenceEngine: ObservableObject {
             String(sleepNeedHours.bitPattern),
             sleepConsistency.map { String($0.bitPattern) } ?? "nil",
             habitualMidsleepSec.map { "\($0)" } ?? "nil",
-            "\(useSleepStagerV2Global)", "\(useMotionAwareWakeGlobal)", "\(deepHrvWindow)",
+            "\(useSleepStagerV2Global)", "\(useSleepStagerV3Global)", "\(useMotionAwareWakeGlobal)", "\(deepHrvWindow)",
             "\(spo2CandidateDisplayOn)",
+            "eb=\(wakeHistoryFingerprintGlobal)",
         ].joined(separator: "|")
         // Drop the whole cache on a config change, then snapshot it into a Sendable `let` for the detached
         // loop (the engine is @MainActor; the loop can't touch `self`). The loop returns the updated cache
@@ -1103,6 +1127,8 @@ final class IntelligenceEngine: ObservableObject {
                 // toggle is the honest escape until real 4.0 ground truth settles it (#271/#319). Matches the
                 // self-heal restage below, which reads the same toggle.
                 let useSleepStagerV2 = PuffinExperiment.experimentalSleepV2Enabled
+                // V3 wins over V2 when both are enabled (dispatch precedence inside detectSleep).
+                let useSleepStagerV3 = PuffinExperiment.experimentalSleepV3Enabled
                 // #364 follow-up: read the motion-aware wake refinement toggle the same way (once, off the
                 // detached executor). Default OFF — see `PuffinExperiment.motionAwareWakeEnabled`. It only
                 // ever runs AFTER whichever stager above just ran, and self-gates on the night's observed
@@ -1154,6 +1180,9 @@ final class IntelligenceEngine: ObservableObject {
                                                      // #690: thread the V2 toggle into the NORMAL staging path so
                                                      // it affects detected nights, not just the self-heal restage.
                                                      useSleepStagerV2: useSleepStagerV2,
+                                                     // V3 + its empirical-Bayes history feed (wins over V2 when on).
+                                                     useSleepStagerV3: useSleepStagerV3,
+                                                     recentWakeFractions: recentWakeFractionsGlobal,
                                                      // #364 follow-up: same threading for the motion-aware wake
                                                      // refinement post-pass.
                                                      useMotionAwareWake: useMotionAwareWake,

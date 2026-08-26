@@ -194,6 +194,27 @@ enum PuffinExperiment {
             : UserDefaults.standard.bool(forKey: experimentalSleepV2Key)
     }
 
+    /// "Experimental sleep staging (V3)": stage each detected night with `SleepStagerV3` — V2 plus
+    /// hrSd, direct resp regularity/level, absolute night-relative HR (hrRel), an isolated-epoch
+    /// flip fix, forward–backward per-segment confidence, and an EMPIRICAL-BAYES awake prior that
+    /// self-calibrates from the wearer's own recent staged-WASO fractions (median, clamped to a
+    /// 5–15 % population band once ≥3 nights exist). Same pure-analysis switch shape as V2: it
+    /// changes only which staging engine runs over an already-detected window.
+    ///
+    /// **Default ON** (promoted after the port reproduced the reference implementation's totals
+    /// byte-for-byte on three real WHOOP-4.0 backup nights — Aug 22→23, 23→24, 24→25 — following
+    /// the #277/#351 promotion precedent). Reference validation: DREAMT-20 κ 0.333 in-sample /
+    /// holdout S022–S041 κ 0.338 (no overfit gap) / sleep-accel-31 PSG κ 0.339; wearer nights
+    /// land at 6–8 % wake vs V2's 5.4 % under-call. Turning this OFF while V2 stays on falls back
+    /// to the V2 recipe; dispatch precedence inside detectSleep is v3 → v2 → v1.
+    static let experimentalSleepV3Key = "noopExperimentalSleepV3"
+
+    static var experimentalSleepV3Enabled: Bool {
+        UserDefaults.standard.object(forKey: experimentalSleepV3Key) == nil
+            ? true
+            : UserDefaults.standard.bool(forKey: experimentalSleepV3Key)
+    }
+
     /// Opt-in "HR-from-PPG sub-lag interpolation" (default off): the v26 optical-PPG gap-fill HR estimator
     /// (`PpgHr`) refines its integer autocorrelation lag with a parabolic (Variant A) interpolation of the
     /// ACF peak, removing the ~±8 bpm lag-quantization near a high HR. Pure opt-in research variant: default
