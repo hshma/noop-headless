@@ -459,8 +459,6 @@ struct SettingsTab: View {
     @EnvironmentObject private var live: LiveState
     @EnvironmentObject private var behavior: BehaviorStore
     @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
-    // Wake-sensitivity slider (SleepStagerV3 operating point, StagerV3Prefs).
-    @AppStorage(StagerV3Prefs.wakeSensitivityKey) private var wakeSensitivity = StagerV3Prefs.defaultWakeSensitivity
     // Per-type Apple Health write gates (#health-write-toggles) — the SAME keys the bridge reads
     // (HealthWritePrefs); all default ON so an untouched install writes exactly as before.
     @AppStorage(HealthWriteFeature.sleep.key) private var writeSleepEnabled = true
@@ -548,27 +546,6 @@ struct SettingsTab: View {
                     Text("Adjust bed and wake times for any recorded night. Edits are re-staged from raw and kept through the next sync.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                }
-                Section("Staging") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("Wake sensitivity")
-                            Spacer()
-                            Text("Wake prior \(StagerV3Prefs.labelPercent(wakeSensitivity))%")
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-                        Slider(value: $wakeSensitivity, in: 0...1, step: 0.05)
-                        Text("How readily lighter sleep reads as wake. Nights re-stage after the next analysis pass.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .onChangeCompat(of: wakeSensitivity) { _ in
-                        Task {
-                            await model.intelligence.analyzeRecent()
-                            await model.repo.refresh()
-                        }
-                    }
                 }
                 diagnosticsSection
                 Section("About") {

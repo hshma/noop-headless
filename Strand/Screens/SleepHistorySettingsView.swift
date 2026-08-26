@@ -7,7 +7,6 @@ struct SleepHistorySettingsView: View {
     @EnvironmentObject var repo: Repository
     @EnvironmentObject var intelligence: IntelligenceEngine
     @EnvironmentObject var model: AppModel
-    @AppStorage(StagerV3Prefs.wakeSensitivityKey) private var wakeSensitivity = StagerV3Prefs.defaultWakeSensitivity
     @State private var sessions: [CachedSleepSession] = []
     @State private var editTarget: EditTarget?
     /// The `startTs` of the night currently being recomputed, for per-row spinner state.
@@ -54,7 +53,6 @@ struct SleepHistorySettingsView: View {
                     }
                 } else {
                     VStack(spacing: NoopMetrics.gap) {
-                        stagingSection
                         ForEach(rows) { row in
                             sleepRow(row.session)
                         }
@@ -68,36 +66,6 @@ struct SleepHistorySettingsView: View {
                 SleepHistoryEditorSheet(session: target.session) { newStart, newEnd in
                     await saveEdit(session: target.session, newStart: newStart, newEnd: newEnd)
                 }
-            }
-        }
-    }
-
-    /// Wake-sensitivity slider (StagerV3). Persists the operating point and re-stages so the
-    /// listed nights reflect it once the engine pass runs.
-    private var stagingSection: some View {
-        NoopCard(padding: NoopMetrics.cardPadding, tint: StrandPalette.restColor) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Wake sensitivity")
-                        .font(StrandFont.subhead.weight(.semibold))
-                        .foregroundStyle(StrandPalette.textPrimary)
-                    Spacer()
-                    Text("Wake prior \(StagerV3Prefs.labelPercent(wakeSensitivity))%")
-                        .font(StrandFont.captionNumber)
-                        .foregroundStyle(StrandPalette.textSecondary)
-                }
-                Slider(value: $wakeSensitivity, in: 0...1, step: 0.05)
-                    .tint(StrandPalette.restColor)
-                    .accessibilityLabel("Wake sensitivity")
-                Text("Lower keeps wake for clear movement only; higher reads lighter sleeps as wake. Nights re-stage after the next analysis pass.")
-                    .font(StrandFont.caption)
-                    .foregroundStyle(StrandPalette.textTertiary)
-            }
-        }
-        .onChangeCompat(of: wakeSensitivity) { _ in
-            Task {
-                await intelligence.analyzeRecent()
-                sessions = await repo.allSleepSessions()
             }
         }
     }
