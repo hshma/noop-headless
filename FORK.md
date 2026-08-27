@@ -362,15 +362,16 @@ The fork publishes the WHOOP strap's worn nightly skin-temperature mean into App
   2026-08-21 (`a505e51f`) — the closure remains wired but both guards read as no-ops today, and §4's
   "behind the `isStrapBackfilling()` defer" phrasing below is historical. The write-race concern it
   covered is now served by the forward-only cursors + last-48h rewrite window instead.
-- **Legacy share re-request:** a pre-update Health grant never asked for `.bodyTemperature` on its
-  WRITE side, so it stayed `.notDetermined`. `requestPendingShareTypesIfNeeded()` (HealthKitBridge
-  ~227) re-asks at foreground entry and at the **top** of `sync()` — auth asks run BEFORE the backfill
-  gate because they never touch the store — throttled 120 s, counting ONLY `.notDetermined` write
-  types. A `.sharingDenied` type is an answered "no" HealthKit never re-promotes and `writeVitals`
-  already skips silently, so it must not keep the request alive (a permanently-useless "Request
-  access" button). `needsWritePermission` (`refreshNeedsWritePermission`, ~69) is explicit `@Published`
-  state recomputed on each auth/request/write path and on Sync-card `.onAppear` — SwiftUI cannot
-  observe `authorizationStatus(for:)` directly.
+ - **Legacy share re-request:** a pre-update Health grant never asked for `.bodyTemperature` on its
+   WRITE side, so it stayed `.notDetermined`. `requestPendingShareTypesIfNeeded()` (HealthKitBridge
+   ~227) re-asks at foreground entry and at the **top** of `sync()` — auth asks run BEFORE the backfill
+   gate because they never touch the store — throttled 120 s, counting ONLY `.notDetermined` write
+   types. A `.sharingDenied` type is an answered "no" HealthKit never re-promotes and `writeVitals`
+   already skips silently, so it must not keep the request alive (a permanently-useless "Request
+   access" button). `needsWritePermission` (`refreshNeedsWritePermission`, ~69) is explicit `@Published`
+   state recomputed on each auth/request/write path and on Sync-card `.onAppear` — SwiftUI cannot
+   observe `authorizationStatus(for:)` directly.
+ - **Beat-to-beat not shipped (future, see `docs/HEALTHKIT_HEARTBEAT_SERIES.md`):** writing raw R-R as `HKHeartbeatSeriesSample` via `HKHeartbeatSeriesBuilder` / `HKSeriesType.heartbeat()` is technically possible with the same `com.apple.developer.healthkit` entitlement — Apple reserve does not apply — but requires NOOP to supply beats from its own BLE sensor (WHOOP `rrInterval`, unbounded ~30k/night, `Reads.rrIntervals:206`). Watch PPG beats cannot be triggered on demand from iOS. Volume (`maximumCount` ~16k → ~26 shards/night for a 14-day backfill), HealthKit SDNN double-plot, iCloud replication, and the privacy invariant *“No sample of your heartbeat ever leaves the device”* mean any write must be opt-in default OFF behind a new `HealthWriteFeature` toggle. If revisited, the doc above is the handoff (read-only Watch series first, then conditional sleep-only write; cursor + 48 h window + `HKSource.default()` delete discipline like `writeHeartRate:1192`).
 
 ### 3.13 Step-derived active-calorie gap-fill into Apple Health (fork — iOS)
 A watch-free iPhone records its step total (Motion & Fitness) but reports almost no

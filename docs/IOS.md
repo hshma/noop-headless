@@ -327,6 +327,8 @@ iOS build runs the full read→compute→write loop on-device:
 > may read little/nothing for a strap-only user. Behavioural (not a compile issue); fix when
 > the iOS HealthKit path gets device-tested.
 
+> **Beat-to-beat (future, not shipped):** writing raw R-R as `HKHeartbeatSeriesSample` is technically possible (`HKHeartbeatSeriesBuilder`, `HKSeriesType.heartbeat()`, same `com.apple.developer.healthkit` entitlement — no extra capability) but requires NOOP to *supply* beats from its own BLE sensor. Apple Watch PPG beats cannot be triggered on demand from an iOS app — there is no PPG-to-beats API. WHOOP/Oura beats are available (`rrInterval` is unbounded, ~30k/night; `Reads.rrIntervals`), but Health heartbeat series at that volume (~26 shards/night at `maximumCount` ~16k), iCloud replication, and the privacy invariant *“No sample of your heartbeat ever leaves the device”* (`docs/superpowers/specs/2026-06-19-v5-rhythm-screening-design.md`) mean any write must be opt-in, default OFF, behind a new `HealthWriteFeature` toggle. If revisited, start at [`docs/HEALTHKIT_HEARTBEAT_SERIES.md`](HEALTHKIT_HEARTBEAT_SERIES.md) — it captures the full feasibility note, correct builder/cursor/delete shape, and the recommended incremental order (read-only Watch series first, then conditional sleep-only write).
+
 ---
 
 # Port checklist — done in the v9.x headless pass
