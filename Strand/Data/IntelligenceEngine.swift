@@ -899,6 +899,22 @@ final class IntelligenceEngine: ObservableObject {
                     }
                 }
                 _ = try? await store.upsertDailyMetrics([result.daily], deviceId: computedId)
+                // Early-bank the baseline-independent nightly mean so HealthKit's body-temp
+                // write (which reads metricSeries skin_temp_mean) can publish immediately
+                // instead of waiting for the full pass. This was the gap behind
+                // "has sleep+vitals for 26/27 but no body temp after the 25th" — the newest
+                // night's dailyMetric landed mid-scan, but metricSeries did not until the
+                // (later) full persist. The same absolute mean the funnel already computed.
+                if let mean = result.nightlySkinTempC, mean.isFinite {
+                    _ = try? await store.upsertMetricSeries(
+                        [MetricPoint(day: day, key: "skin_temp_mean", value: mean)],
+                        deviceId: computedId)
+                }
+                if let rest = result.restScore {
+                    _ = try? await store.upsertMetricSeries(
+                        [MetricPoint(day: day, key: "sleep_performance", value: rest)],
+                        deviceId: computedId)
+                }
             }
             var dayStart = nowLocalMidnight
             for _ in 0..<maxDays {
