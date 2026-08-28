@@ -41,13 +41,6 @@ final class BehaviorStore: ObservableObject {
     /// Weekdays the alarm fires on (Calendar weekday numbers: 1 = Sun … 7 = Sat). An empty set means
     /// "every day" — the backward-compatible default for anyone upgrading from before per-day scheduling.
     @Published var smartAlarmWeekdays: Set<Int> { didSet { d.set(Array(smartAlarmWeekdays).sorted(), forKey: K.alarmWeekdays) } }
-    // MARK: Smart wake (light-sleep window) — default OFF, experimental, HR-only heuristic.
-    /// When ON (and the smart alarm itself is on), a watcher evaluates live heart rate inside the
-    /// `smartWakeWindowMinutes` before the target time and buzzes the strap early when the wearer is
-    /// NOT in a deep-like stretch. The firmware alarm at the target time stays armed as fallback.
-    @Published var smartWakeEnabled: Bool { didSet { d.set(smartWakeEnabled, forKey: K.smartWakeOn) } }
-    /// How far before the target wake time the watcher may fire (minutes).
-    @Published var smartWakeWindowMinutes: Int { didSet { d.set(smartWakeWindowMinutes, forKey: K.smartWakeWindow) } }
 
     // MARK: Illness early-warning
     @Published var illnessWatch: Bool { didSet { d.set(illnessWatch, forKey: K.illness) } }
@@ -80,12 +73,10 @@ final class BehaviorStore: ObservableObject {
         static let alarmOn = "behavior.smartAlarmEnabled"
         static let alarmTime = "behavior.smartAlarmMinutes"
         static let alarmWeekdays = "behavior.smartAlarmWeekdays"
-        // "behavior.smartAlarmWindow" retired: it was stored but never read (no wake-window
-        // watcher ever shipped). The defaults key is left orphaned on purpose — harmless, and
-        // preserved should a real light-sleep watcher ever land. (One has now landed — as the
-        // SEPARATE smartWake keys below, so an old stale value can never silently become the window.)
-        static let smartWakeOn = "behavior.smartWakeEnabled"
-        static let smartWakeWindow = "behavior.smartWakeWindowMin"
+        // "behavior.smartAlarmWindow" + "behavior.smartWakeEnabled"/"behavior.smartWakeWindowMin"
+        // + "behavior.smartWakeFiredFor" retired with the experimental Smart Wake removal
+        // (2026-08-27, 6b7016a2–768f60cf). Keys are left orphaned — harmless, never read — and
+        // cleaned once on next launch (see init).
         static let illness = "behavior.illnessWatch"
         static let batteryAlerts = "behavior.batteryAlerts"
         static let batteryPredictiveAlerts = "behavior.batteryPredictiveAlerts"
@@ -108,8 +99,11 @@ final class BehaviorStore: ObservableObject {
         // Stored as a plain [Int]; only valid weekday numbers (1…7) are kept so a corrupted defaults
         // entry can never schedule against a bogus day. Empty (or all 7) = every day.
         smartAlarmWeekdays = Set((d.array(forKey: K.alarmWeekdays) as? [Int] ?? []).filter { (1...7).contains($0) })
-        smartWakeEnabled = d.object(forKey: K.smartWakeOn) as? Bool ?? false
-        smartWakeWindowMinutes = d.object(forKey: K.smartWakeWindow) as? Int ?? 30
+        // One-time cleanup of the removed Smart Wake keys (harmless if already absent).
+        d.removeObject(forKey: "behavior.smartWakeEnabled")
+        d.removeObject(forKey: "behavior.smartWakeWindowMin")
+        d.removeObject(forKey: "behavior.smartWakeFiredFor")
+        d.removeObject(forKey: "behavior.smartAlarmWindow")
         illnessWatch = d.object(forKey: K.illness) as? Bool ?? false
         batteryAlerts = d.object(forKey: K.batteryAlerts) as? Bool ?? true
         batteryPredictiveAlerts = d.object(forKey: K.batteryPredictiveAlerts) as? Bool ?? true

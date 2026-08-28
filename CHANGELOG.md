@@ -33,6 +33,7 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
 - **Backup folder failures are visible and non-fatal**: a failed security-scoped bookmark records
   its error in the export and falls back to NOOP's own Files-visible folder so auto-backup runs.
 - The sync chip's sub-minute age reads "<1m" (was "now", rendering "Synced now ago").
+- **Smart Wake removed.** The experimental light-sleep window (`Strand/System/SmartWakeEvaluator.swift`, `BehaviorStore` `smartWake*`, `AppModel` 60 s watcher, `StrandTests/SmartWakeEvaluatorTests.swift`, Settings section) has been deleted (`6b7016a2`/`bb7b186e`/`768f60cf`); the native firmware alarm (`FORK.md §3.9`, `smartAlarm*`) stays the only alarm. Orphaned defaults keys are cleaned on next launch.
 
 - **Light/deep balance fixed against PSG truth.** The stager over-called deep sleep (+5.2 pp) at
   light's expense (−4.6 pp) — the "light looks under-reported" symptom. The deep prior now sits at
@@ -118,12 +119,7 @@ Nothing here loses data; every fix shortens how long a banked night takes to sur
   watermark only advances when this pass's writes actually landed, and deleting an already-gone
   night can no longer persist a phantom suppression window. A defensive bundle hardens six
   wire-buffer slices against malformed frames.
-- **Smart wake (experimental).** Opt in inside Settings › Alarms and NOOP watches your live heart
-  rate during a window before your wake time, buzzing the strap early when you are not in a
-  deep-like stretch — the Fitbit-style light-sleep alarm. Heart-rate-only and approximate by design;
-  it needs the strap connected through the night (keep your phone nearby), and the firmware buzz at
-  your wake time ALWAYS stays armed as the guaranteed fallback. Off by default; 15/30/45-minute
-  windows.
+- **Smart wake (experimental, 6b7016a2) removed — firmware alarm remains the only alarm.** The opt-in light-sleep window (Settings › Alarms) that watched live heart rate and buzzed early outside a deep-like stretch has been deleted; the native WHOOP 4.0 firmware alarm (`FORK.md §3.9`) stays armed as before and still fires even when the phone is asleep. See `FORK.md §3.26` tombstone.
 - **Choose what NOOP writes into Apple Health.** A new Settings › Apple Health section puts toggles on eight
   synced data types: sleep stages, the continuous heart-rate stream, and nightly vitals separately
   (resting HR, HRV/SDNN, respiratory rate, wrist temperature), plus the two derived gap-fills (step

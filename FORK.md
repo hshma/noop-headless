@@ -61,9 +61,9 @@ unchanged from upstream's hard constraints.
 - **`main` (local)** = upstream main. Currently at `d4b7cc8a` = **Release 10.1.0**.
 - **`upstream/main`** = `8ddfbe0e` = **Release 10.5.0** (merged into `local` as `e108c3ed`).
 - **`local` (local)** = the fork / development branch. HEAD `768f60cf` sits ~40 commits above the
-  10.5.0 merge `e108c3ed` (chain below): the fork feature arc (sleep-history menu + frontier,
-  recompute button, sync-page persistence, alarm-decode fix, Smart wake, per-type Health write
-  toggles) plus a four-track correctness audit whose fixes are itemized in §3.23/§3.27/§3.28.
+   10.5.0 merge `e108c3ed` (chain below): the fork feature arc (sleep-history menu + frontier,
+   recompute button, sync-page persistence, alarm-decode fix, Smart wake [added `6b7016a2`, removed 2026-08-27], per-type Health write
+   toggles) plus a four-track correctness audit whose fixes are itemized in §3.23/§3.27/§3.28.
 
 History chain:
 
@@ -122,8 +122,8 @@ d4b7cc8a  (upstream/main, main)  Release 10.1.0: add to AltStore source
     bb470c1d/114129a9  Per-type Apple Health write toggles (8 types)                (§3.25)
     d7c66ad5  Sleep-history rows dated by WAKE day + Edited/Detected pill             (§3.20)
     b65d6d55  Backgrounded rescore window (8d) + zero-progress offload cut (25 s)     (§3.27)
-    6b7016a2  Smart wake: light-sleep window before the alarm                         (§3.26)
-    bb7b186e…4c7b4a81  Audit rounds 1–3: fork bugs (SmartWake self-baseline,
+    6b7016a2  Smart wake: light-sleep window before the alarm — REMOVED 2026-08-27    (§3.26)
+    bb7b186e…4c7b4a81  Audit rounds 1–3: fork bugs (SmartWake self-baseline [removed with feature],
                        BGTask starvation, import slots) + upstream fixes
                        (tombstone order, watermark gating, PPG fingerprint,
                        DST bucketing, drain latch, heal race, sync read-half,
@@ -569,29 +569,8 @@ write when authorized.
 Merge guard: if upstream ever ships its own Health write settings, map or rename keys deliberately —
 do not let two preference systems race on the same writers.
 
-### 3.26 Smart wake — light-sleep window (fork, EXPERIMENTAL, default OFF)
-Fitbit-style "wake me in light sleep": inside a user-chosen window (15/30/45 min) before the smart
-alarm's target time, a watcher samples live heart rate every 60 s and buzzes the strap early when the
-wearer is NOT in a deep-like stretch. The firmware alarm at the target time ALWAYS stays armed as the
-guaranteed fallback — a missed/wrong smart wake degrades to exactly today's behavior.
-- **Pure decision**: `Strand/System/SmartWakeEvaluator.swift` (HR-only, approximate BY DESIGN per the
-  derived-biosignal rule). Deep-like = recent 6 min flat (`p90−p10 < 3`) AND `median ≤ baseline − 4`;
-  baseline = P40 of the prior ~45 min EXCLUDING the recent stretch (a valley can't define its own
-  reference); fires when median sits at/above `baseline − 2` or the last stretch rose ≥ 6 bpm.
-  Golden-pinned by `SmartWakeEvaluatorTests`.
-- **Runtime**: AppModel owns a 60 s main-run-loop Timer + a 75-min rolling ring fed by
-  `live.$heartRate`; works backgrounded because §3.10's bluetooth-central mode keeps the process alive
-  while connected. Once-per-target-night latch in defaults (`behavior.smartWakeFiredFor`); buzz via
-  `ble.buzzStrapOnce()`; requires BOTH toggles on (smart wake uses the alarm's target time) and an
-  active connection. UI: Settings › Alarms › Smart wake section (headless iOS).
-- **`768f60cf` (2026-08-23): the watcher defers while an offload is active.** `evaluateSmartWake`
-  returns early when `live.backfilling` — a haptics write injected into a mid-drain historical
-  transfer is the exact interference rule 3 of the BLE safety contract
-  (docs/CONTRIBUTING.md §"Keep the BLE path stable") exists to prevent, and a suspected wedge in the
-  silent-offload report. A missed window costs one early wake; a wedged offload costs the night.
-- Merge guard: keys live in BehaviorStore (`behavior.smartWakeEnabled` / `.smartWakeWindowMin` —
-  deliberately NOT the retired orphan `behavior.smartAlarmWindow`, whose stale value must never
-  become the window). If upstream ships its own wake-window watcher, reconcile rather than race.
+### 3.26 Smart wake — light-sleep window (fork, EXPERIMENTAL) — REMOVED 2026-08-27
+Experimental HR-only light-sleep window (`6b7016a2` + `bb7b186e` + `768f60cf`, `Strand/System/SmartWakeEvaluator.swift` + `StrandTests/SmartWakeEvaluatorTests.swift` + `AppModel` 60 s watcher + `BehaviorStore` `behavior.smartWakeEnabled`/`smartWakeWindowMin`/`smartWakeFiredFor` + `HeadlessTabViews` Settings section) was removed. The native WHOOP 4.0 firmware alarm (`FORK.md §3.9`, `BehaviorStore` `smartAlarmEnabled/Minutes/Weekdays`, `AppModel.applySmartAlarm`) remains the **only** alarm — it fires even when the phone is asleep or NOOP is closed. If a light-sleep heuristic is revisited, start from `docs/HEALTHKIT_HEARTBEAT_SERIES.md` and the removed evaluator's git history, not from a re-added fork of the same HR heuristic.
 
 ### 3.27 Backgrounded rescore window + zero-progress offload stall guard (fork, 2026-08-23; corrected 2026-08-24)
 Second field report (Aug 23): raw for the night WAS banked, but no pass ever completed and Apple
@@ -618,7 +597,7 @@ window distinction and the zero-progress arm.
 ### 3.28 Audit hardening rounds (fork, 2026-08-23)
 Full four-agent audit of the NOOPiOS build surface (concurrency/lifecycle, crashers, store/SQL,
 analytics math) produced 24 findings; 19 inherited from upstream, ~5 fork-introduced (all fixed:
-SmartWake self-baseline, BackgroundSync expiration starvation, import-slot clobber). Post-audit
+SmartWake self-baseline [feature removed 2026-08-27], BackgroundSync expiration starvation, import-slot clobber). Post-audit
 correctness rounds landed:
 - **Round 2** (#dst-bucketing `d0a7c7c3`, drain-latch `f210ca10`, heal-clear race `fea6f8ce`,
   sync read-half coalesce `ba0499f2`, eviction-vs-skipped-days `7f086156`, unconditional planBank

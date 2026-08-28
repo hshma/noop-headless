@@ -199,9 +199,6 @@ final class AppModel: ObservableObject {
     private var readSpineCancellable: AnyCancellable?
     /// Daily re-arm timer for the single-instant firmware smart alarm (see scheduleDailySmartAlarmRearm).
     private var smartAlarmRearmTimer: Timer?
-    /// Smart-wake watcher (§3.26): 60 s evaluation tick + the rolling live-HR ring it reads.
-    private var smartWakeTimer: Timer?
-    private var smartWakeSamples: [(ts: Int, bpm: Double)] = []
 
     init() {
         let live = LiveState()
@@ -334,7 +331,6 @@ final class AppModel: ObservableObject {
         // fire once and never re-arm , silent from day two. Re-arm daily so an always-on session keeps
         // waking the user.
         scheduleDailySmartAlarmRearm()
-        startSmartWakeMonitor()
         // Re-apply "Continuous HRV capture" on every (re)bond: if on, the strap should hold the dense
         // realtime stream armed even with no Live screen open, so it banks beat-to-beat R-R 24/7 for
         // better overnight HRV/recovery/sleep. The BLE reconciler arms it on the off→on edge; pushing it
@@ -1449,36 +1445,6 @@ final class AppModel: ObservableObject {
         smartAlarmRearmTimer = timer
     }
 
-    // MARK: Smart wake (light-sleep window) — §3.26, default OFF, experimental
-
-    /// Starts the 60 s smart-wake tick and the live-HR ring it reads. The tick is intentionally a plain
-    /// main-run-loop Timer in `.common` mode: while the strap stays connected over the bluetooth-central
-    /// background mode the process keeps running (the same fact that lets §3.10 catch-ups work), so the
-    /// watcher evaluates through the night without foreground help. All heavy gating lives inside
-    /// `evaluateSmartWake`, so an idle tick costs two comparisons.
-    private func startSmartWakeMonitor() {
-        live.$heartRate
-            .compactMap { $0 }
-            .removeDuplicates()
-            .sink { [weak self] bpm in
-                guard let self else { return }
-                let now = Int(Date().timeIntervalSince1970)
-                self.smartWakeSamples.append((now, Double(bpm)))
-                self.smartWakeSamples.removeAll { $0.ts < now - 75 * 60 }
-            }
-            .store(in: &hrCancellables)
-        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.evaluateSmartWake() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        smartWakeTimer = timer
-    }
-
-    /// One smart-wake evaluation pass. Gated on the experimental toggle AND the firmware alarm being
-    /// enabled (its target time IS the wake time; its buzz stays the guaranteed fallback), on an active
-    /// connection (a buzz command needs the link), and on a once-per-target-night latch persisted in
-    /// defaults so a relaunch mid-window cannot fire twice. The pure decision lives in
-    /// `SmartWakeEvaluator.evaluate` (unit-pinned); this wrapper only samples, gates and acts.
     /// Window width for AUTOMATIC rescore passes (idle tick + post-offload). A cold full pass on a
     /// large store holds a huge working set, and iOS jetsams BACKGROUNDED apps at a small memory
     /// ceiling — the 2026-08-22/23 field reports show backgrounded passes dying every ~20–40 s
@@ -1492,35 +1458,6 @@ final class AppModel: ObservableObject {
         #else
         21
         #endif
-    }
-
-    func evaluateSmartWake() {
-        guard behavior.smartWakeEnabled, behavior.smartAlarmEnabled else { return }
-        guard live.connected else { return }
-        // BLE safety contract: never inject a haptics write into an active historical offload —
-        // a mid-drain command is suspected of wedging the strap's transfer engine (2026-08-23
-        // silent-offload report). A missed window costs one early wake; a wedged offload costs
-        // the whole night's sync.
-        guard !live.backfilling else { return }
-        let now = Date()
-        guard let target = Self.nextSmartAlarmDate(minutes: behavior.smartAlarmMinutes,
-                                                   weekdays: behavior.smartAlarmWeekdays, from: now) else { return }
-        let cal = Calendar.current
-        let dayKey = String(Int(cal.startOfDay(for: target).timeIntervalSince1970))
-        if UserDefaults.standard.string(forKey: "behavior.smartWakeFiredFor") == dayKey { return }
-        let windowStart = target.addingTimeInterval(TimeInterval(-behavior.smartWakeWindowMinutes * 60))
-        let decision = SmartWakeEvaluator.evaluate(
-            samples: smartWakeSamples.map { SmartWakeEvaluator.Sample(ts: $0.ts, bpm: $0.bpm) },
-            now: Int(now.timeIntervalSince1970),
-            windowStartTs: Int(windowStart.timeIntervalSince1970),
-            targetTs: Int(target.timeIntervalSince1970),
-            firedAlready: false)
-        guard case .fire(let reason) = decision else { return }
-        UserDefaults.standard.set(dayKey, forKey: "behavior.smartWakeFiredFor")
-        ble.buzzStrapOnce()
-        let fmt = DateFormatter()
-        fmt.dateFormat = "EEE HH:mm"
-        live.append(log: "Smart wake: buzzed early — \(reason). Firmware alarm still armed for \(fmt.string(from: target)).")
     }
 
     // MARK: - Physical inputs / wear automation
