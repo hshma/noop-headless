@@ -122,3 +122,6 @@ NOOP-backup-*.noopbak
 *.sqlite-shm
 *.sqlite-wal
 noop-strap-log-*.txt
+
+#STAGER V3 TESTING
+StagerV3
