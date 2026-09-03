@@ -458,6 +458,7 @@ struct SettingsTab: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var live: LiveState
     @EnvironmentObject private var behavior: BehaviorStore
+    @EnvironmentObject private var health: HealthKitBridge
     @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
     // Per-type Apple Health write gates (#health-write-toggles) — the SAME keys the bridge reads
     // (HealthWritePrefs); all default ON so an untouched install writes exactly as before.
@@ -544,6 +545,16 @@ struct SettingsTab: View {
                         Label("Edit past nights", systemImage: "bed.double.fill")
                     }
                     Text("Adjust bed and wake times for any recorded night. Edits are re-staged from raw and kept through the next sync.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Section("Incorrect data") {
+                    NavigationLink(destination: VitalCorrectionView()
+                        .environmentObject(model.repo)
+                        .environmentObject(health)) {
+                        Label("Remove incorrect data", systemImage: "trash")
+                    }
+                    Text("Remove a bad HRV, skin-temp spike or other nightly reading from NOOP and Apple Health. It stays removed through the next sync, like an edited sleep.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

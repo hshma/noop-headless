@@ -1004,6 +1004,42 @@ final class Repository: ObservableObject {
         return await unionDailyMetrics(store: store, from: fromDay, to: toDay)
     }
 
+    /// One row for the vitals-correction UI: the merged daily + the computed skin mean + sleep
+    /// performance for the same wake-day (both live under the computed `-noop` namespaces).
+    struct VitalDayRow: Sendable {
+        let daily: DailyMetric
+        let skinMean: Double?
+        let sleepPerf: Double?
+    }
+
+    /// Recent merged dailies (newest first) with their computed skin/sleep-perf points, for
+    /// Settings › "Remove incorrect data". `daysBack` bounds the read; suppressed cells are NOT
+    /// filtered here — the view renders the `Removed` state from the token set itself.
+    func vitalDayRows(daysBack: Int = 30) async -> [VitalDayRow] {
+        guard let store = await ensureStore() else { return [] }
+        let cal = Calendar(identifier: .gregorian)
+        let now = Date()
+        let fmt = DateFormatter()
+        fmt.calendar = cal; fmt.timeZone = TimeZone.current; fmt.dateFormat = "yyyy-MM-dd"
+        guard let fromDate = cal.date(byAdding: .day, value: -daysBack, to: now) else { return [] }
+        let from = fmt.string(from: fromDate)
+        let to = fmt.string(from: now.addingTimeInterval(86_400))
+        let dailies = await unionDailyMetrics(store: store, from: from, to: to)
+        var skinByDay: [String: Double] = [:]
+        var perfByDay: [String: Double] = [:]
+        for id in computedReadIds {
+            for p in (try? await store.metricSeries(deviceId: id, key: "skin_temp_mean", from: from, to: to)) ?? [] where skinByDay[p.day] == nil {
+                skinByDay[p.day] = p.value
+            }
+            for p in (try? await store.metricSeries(deviceId: id, key: "sleep_performance", from: from, to: to)) ?? [] where perfByDay[p.day] == nil {
+                perfByDay[p.day] = p.value
+            }
+        }
+        return dailies.sorted { $0.day > $1.day }.map {
+            VitalDayRow(daily: $0, skinMean: skinByDay[$0.day], sleepPerf: perfByDay[$0.day])
+        }
+    }
+
     /// #856: the same dedup over an EXPLICIT id list, so a workout's zone minutes bin the rows its own
     /// recording strap banked rather than the day-level active ∪ canonical. Order is precedence.
     func hrSamples(deviceIds: [String], from: Int, to: Int, limit: Int = 8000) async -> [HRSample] {
@@ -1407,6 +1443,66 @@ final class Repository: ObservableObject {
     func allowSleepReDetection(startTs: Int, endTs: Int) async {
         dismissedSleepSpans = DismissedSleepSpans.removing(startTs: startTs, endTs: endTs,
                                                            from: dismissedSleepSpans)
+    }
+
+    // MARK: - Dismissed vitals ("remove this reading", durable like a sleep edit)
+
+    /// UserDefaults key holding the suppressed vital-cell tokens (`DismissedVitals.defaultsKey`).
+    /// Same no-migration rule as dismissed sleep/workout spans: tokens, not a table.
+    static let dismissedVitalsDefaultsKey = DismissedVitals.defaultsKey
+
+    private var dismissedVitalTokens: [String] {
+        get { UserDefaults.standard.stringArray(forKey: Repository.dismissedVitalsDefaultsKey) ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: Repository.dismissedVitalsDefaultsKey) }
+    }
+
+    /// Raw suppressed-cell token set (`"day|key"`), for the engine + HealthKit write gates.
+    /// Reads defaults directly so off-actor / bridge callers stay honest without a Repository hop.
+    func dismissedVitalCells() -> Set<String> {
+        Set(dismissedVitalTokens)
+    }
+
+    func isVitalSuppressed(day: String, key: VitalCellKey) -> Bool {
+        DismissedVitals.isSuppressed(day: day, key: key, in: dismissedVitalCells())
+    }
+
+    /// Management list for Settings ("Removed readings"): newest day first.
+    func dismissedVitalsManagement() -> [(day: String, key: VitalCellKey)] {
+        DismissedVitals.cells(from: dismissedVitalTokens)
+    }
+
+    /// Lift a suppression so the next `analyzeRecent` re-derives the cell from raw (computed nights;
+    /// imported nights reappear from the import on next read). Does NOT restore the deleted Health
+    /// sample — the next successful `writeBack` rewrites it from the re-derived value.
+    func allowVitalReDetection(day: String, key: VitalCellKey) async {
+        dismissedVitalTokens = DismissedVitals.removing(day: day, key: key, from: dismissedVitalTokens)
+        await refresh()
+    }
+
+    /// Suppress + purge ONE vital cell for a wake-day, durably (the vitals twin of `deleteSleepSession`):
+    /// 1. persist the `day|key` token so the next `analyzeRecent` recompute skips re-persisting it
+    ///    (`IntelligenceEngine` filters `dailies` + `restPoints` through the same token set) and the
+    ///    next HealthKit `writeBack` skips rewriting it;
+    /// 2. delete the stored point NOW from every computed namespace (active + canonical `-noop`):
+    ///    DailyMetric columns are nulled (row kept — sleep/totals stay), metricSeries points deleted.
+    /// Returns true when a token was added (even if no DB row existed — suppression itself is the fix).
+    @discardableResult
+    func purgeVitalCell(day: String, key: VitalCellKey) async -> Bool {
+        dismissedVitalTokens = DismissedVitals.adding(day: day, key: key, to: dismissedVitalTokens)
+        guard let store = await ensureStore() else { await refresh(); return true }
+        for computedId in computedReadIds {
+            // Null the DailyMetric column(s) this key owns, keeping every other column (sleep stays).
+            if let row = (try? await store.dailyMetrics(deviceId: computedId, from: day, to: day))?.first {
+                let nulled = DismissedVitals.nulled(row, key: key)
+                _ = try? await store.upsertDailyMetrics([nulled], deviceId: computedId)
+            }
+            // Delete the metricSeries point(s) this key owns.
+            for mk in key.metricKeys {
+                _ = try? await store.deleteMetricSeriesPoint(deviceId: computedId, day: day, key: mk)
+            }
+        }
+        await refresh()
+        return true
     }
 
     /// Manually ADD a missed sleep session , typically a daytime NAP the detector didn't pick up (#508).

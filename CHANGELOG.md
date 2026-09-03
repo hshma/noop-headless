@@ -34,6 +34,7 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
   its error in the export and falls back to NOOP's own Files-visible folder so auto-backup runs.
 - The sync chip's sub-minute age reads "<1m" (was "now", rendering "Synced now ago").
 - **Smart Wake removed.** The experimental light-sleep window (`Strand/System/SmartWakeEvaluator.swift`, `BehaviorStore` `smartWake*`, `AppModel` 60 s watcher, `StrandTests/SmartWakeEvaluatorTests.swift`, Settings section) has been deleted (`6b7016a2`/`bb7b186e`/`768f60cf`); the native firmware alarm (`FORK.md §3.9`, `smartAlarm*`) stays the only alarm. Orphaned defaults keys are cleaned on next launch.
+- **Remove incorrect data.** Settings gains a per-day vitals purge (Resting HR, HRV/SDNN, Respiratory rate, Blood oxygen, Skin temperature, Sleep performance): one tap deletes the reading from NOOP and Apple Health and keeps it deleted through the next sync, like an edited sleep. A "Removed readings" list restores any cell so the next pass re-derives it from raw.
 
 - **Light/deep balance fixed against PSG truth.** The stager over-called deep sleep (+5.2 pp) at
   light's expense (−4.6 pp) — the "light looks under-reported" symptom. The deep prior now sits at

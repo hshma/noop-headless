@@ -315,6 +315,7 @@ struct SettingsView: View {
                 streakCard.staggeredAppear(index: 4)
                 featuresCard.staggeredAppear(index: 5)
                 sleepHistoryCard.staggeredAppear(index: 6)
+                vitalCorrectionCard.staggeredAppear(index: 7)
 
                 // Lower-frequency sections collapse behind a single default-closed disclosure so the
                 // screen opens at ~6 sections instead of 11. Nothing is removed; every section here
@@ -1624,6 +1625,30 @@ struct SettingsView: View {
             }
             .buttonStyle(LiquidPressStyle())
             .accessibilityLabel("Edit past nights sleep times")
+        }
+    }
+
+    private var vitalCorrectionCard: some View {
+        SettingsSection(
+            icon: "trash",
+            title: "Incorrect data",
+            blurb: "Remove a bad HRV, skin-temp spike or other nightly reading. It stays removed through the next sync, like an edited sleep."
+        ) {
+            NavigationLink(destination: VitalCorrectionSettingsView()
+                .environmentObject(model.repo)) {
+                HStack {
+                    Text("Remove incorrect data")
+                        .font(StrandFont.body)
+                        .foregroundStyle(StrandPalette.textPrimary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(StrandPalette.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(LiquidPressStyle())
+            .accessibilityLabel("Remove incorrect nightly readings")
         }
     }
 

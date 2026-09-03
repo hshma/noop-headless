@@ -1000,6 +1000,16 @@ final class HealthKitBridge: ObservableObject {
         }
         let rows = byDay.keys.sorted().map { byDay[$0]! }
 
+        // Dismissed-vitals gate ("remove this reading", durable like a sleep edit): a purged
+        // `day|key` token must neither be rewritten by this pass nor left behind in Health. The DB
+        // half is already gone (`Repository.purgeVitalCell` + the engine's no-regrow filter); this
+        // gate stops the rewrite, and `deleteVitalCellFromHealth` (called by the same Settings action)
+        // removes the already-synced sample immediately instead of waiting for this pass.
+        let suppressedVitals = DismissedVitals.suppressedSet()
+        func isSuppressed(_ day: String, _ key: VitalCellKey) -> Bool {
+            suppressedVitals.contains(DismissedVitals.token(day: day, key: key))
+        }
+
         // #1278: the night's wear-gated absolute wrist-temp mean (°C), published by the analytics pass
         // into metricSeries as "skin_temp_mean". Read once for the whole window and indexed by day so the
         // loop below writes `.bodyTemperature` with the same delete-then-write discipline as the other
@@ -1071,7 +1081,7 @@ final class HealthKitBridge: ObservableObject {
                 AppleStyleRestingHR.nightRestingHR(spans: spansByDay[row.day] ?? [], samples: $0)
             }
             if let bpm = appleStyleRhr ?? row.restingHr.map(Double.init),
-               !HealthWriteFeature.isDisabled(.restingHeartRate) {
+               !HealthWriteFeature.isDisabled(.restingHeartRate), !isSuppressed(row.day, .restingHr) {
                 add(.restingHeartRate, HKUnit.count().unitDivided(by: .minute()), bpm, row.day, at)
             }
             // Export the GENUINE SDNN (v31) when present — the strap's `avgHrv` is RMSSD, which HealthKit
@@ -1082,16 +1092,19 @@ final class HealthKitBridge: ObservableObject {
             // `avgHrv` already IS SDNN. The `avgHrv` fallback fires for those two before re-scoring, and
             // permanently for summary-only sources (Oura) that give RMSSD with no raw R-R to derive SDNN from
             // — HealthKit's single HRV type leaves no better label there.
-            if let sdnn = row.avgSdnn ?? row.avgHrv, !HealthWriteFeature.isDisabled(.hrvSdnn) {
+            if let sdnn = row.avgSdnn ?? row.avgHrv, !HealthWriteFeature.isDisabled(.hrvSdnn),
+               !isSuppressed(row.day, .hrv) {
                 add(.heartRateVariabilitySDNN, .secondUnit(with: .milli), sdnn, row.day, at)
             }
-            if let spo2 = row.spo2Pct {
+            if let spo2 = row.spo2Pct, !isSuppressed(row.day, .spo2) {
                 add(.oxygenSaturation, .percent(), spo2 / 100, row.day, at)
             }
-            if let rr = row.respRateBpm, !HealthWriteFeature.isDisabled(.respiratoryRate) {
+            if let rr = row.respRateBpm, !HealthWriteFeature.isDisabled(.respiratoryRate),
+               !isSuppressed(row.day, .respRate) {
                 add(.respiratoryRate, HKUnit.count().unitDivided(by: .minute()), rr, row.day, at)
             }
-            if let skinMean = skinMeanByDay[row.day], !HealthWriteFeature.isDisabled(.wristTemp) {
+            if let skinMean = skinMeanByDay[row.day], !HealthWriteFeature.isDisabled(.wristTemp),
+               !isSuppressed(row.day, .skinTemp) {
                 add(.bodyTemperature, HKUnit.degreeCelsius(), skinMean, row.day, at)
             }
         }
@@ -1111,6 +1124,40 @@ final class HealthKitBridge: ObservableObject {
             _ = try? await self.store.deleteObjects(of: type, predicate: pred)
         }
         try await self.store.save(candidates.map { $0.sample })
+    }
+
+    /// Delete OUR Apple Health sample(s) for ONE suppressed vital cell, immediately (the Health half
+    /// of `Repository.purgeVitalCell`). Scoped to `HKSource.default()` + our deterministic metadata
+    /// key `noop:<deviceId>:<HK id>:<day>` — never touches another app's data. `sleepPerf` has no
+    /// Health sample, so it is a no-op that still returns true. No-op when unauthorized / Health
+    /// unavailable; delete failures are swallowed (nothing to delete on first run).
+    @discardableResult
+    func deleteVitalCellFromHealth(day: String, key: VitalCellKey) async -> Bool {
+        let ids: [HKQuantityTypeIdentifier] = switch key {
+        case .restingHr: [.restingHeartRate]
+        case .hrv: [.heartRateVariabilitySDNN]
+        case .respRate: [.respiratoryRate]
+        case .spo2: [.oxygenSaturation]
+        case .skinTemp: [.bodyTemperature]
+        case .sleepPerf: []
+        }
+        guard !ids.isEmpty else { return true }
+        guard HKHealthStore.isHealthDataAvailable(), auth == .authorized else { return false }
+        let bySource = HKQuery.predicateForObjects(from: HKSource.default())
+        var ok = true
+        for id in ids {
+            guard let type = HKQuantityType.quantityType(forIdentifier: id) else { continue }
+            let hkKey = "noop:\(noopDeviceId):\(id.rawValue):\(day)"
+            let byKey = HKQuery.predicateForObjects(withMetadataKey: HKMetadataKeyExternalUUID,
+                                                    allowedValues: [hkKey])
+            let pred = NSCompoundPredicate(andPredicateWithSubpredicates: [bySource, byKey])
+            do {
+                try await store.deleteObjects(of: type, predicate: pred)
+            } catch {
+                ok = false
+            }
+        }
+        return ok
     }
 
     /// Write each BRIDGED NIGHT (#364) as one `.inBed` sample plus one category sample per stage
