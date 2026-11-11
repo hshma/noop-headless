@@ -125,3 +125,7 @@ noop-strap-log-*.txt
 
 #STAGER V3 TESTING
 StagerV3
+
+# Vendored reference repos used only for local measurement (never publish)
+whoop-rs-master/
+edge-*/
