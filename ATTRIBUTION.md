@@ -91,6 +91,28 @@ own Charge/Rest, and **never** reads or displays Oura's encrypted readiness or s
 documented Oura file-import lane (`Packages/StrandImport/Sources/StrandImport/OuraExportParser.swift`)
 remains available as a fallback.
 
+## Research datasets (measurement tools only — never committed, never redistributed)
+
+The sleep-staging work is validated against human-scored polysomnography. The datasets are
+downloaded by the contributor, passed as a command-line argument, and read **read-only from
+outside this repository** — no dataset file ships here, and no wearer's personal data is
+involved.
+
+- **PhysioNet `sleep-accel` v1.0.0** — 31 subjects, wrist accelerometer + PPG heart rate with
+  human-scored PSG hypnograms. Walch O, Huang Y, Forger D, Goldstein C. *Sleep stage prediction
+  with raw acceleration and photoplethysmography heart rate data derived from a consumer
+  wearable device.* **SLEEP** 42(12), zsz180 (2019). Distributed under the **Open Data Commons
+  Attribution License v1.0**, which requires this attribution. Used by `Tools/SleepPSG`
+  (whose README carries the same credit) and the harness numbers quoted in the README and
+  FORK.md §3.29–3.32.
+- **PhysioNet DREAMT v1.0.0 (`data_64Hz` subset)** — 100 nights of wrist-worn motion, PPG HR and
+  R-R intervals with 30 s PSG labels. Used for the with-beats stager comparisons (FORK.md
+  §3.32) and the `SleepStagerV3` in-sample/holdout validation. Consult the dataset's PhysioNet
+  page (physionet.org/content/dreamt/) for its required citation and license terms before
+  redistributing derived results.
+- Companion reference implementation for `sleep-accel`: `ojwalch/sleep_classifiers` (**MIT**),
+  cited not vendored.
+
 ## Other
 - **GRDB.swift** (`groue/GRDB.swift`) — SQLite persistence (via Swift Package Manager).
 - **MarkdownUI** (`gonzalezreal/swift-markdown-ui`) — renders the AI Coach's Markdown
